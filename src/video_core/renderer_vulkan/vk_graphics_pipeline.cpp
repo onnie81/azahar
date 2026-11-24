@@ -58,6 +58,39 @@ vk::ColorBlendEquationEXT MakeBlendEquation(const BlendingState& blending) {
     return equation;
 }
 
+namespace {
+
+// The PICA always blends or applies a logic operation. With these factors the result is the
+// source, and a driver takes blending as a read of the target
+bool CopiesSource(const vk::ColorBlendEquationEXT& equation) {
+    return equation.srcColorBlendFactor == vk::BlendFactor::eOne &&
+           equation.dstColorBlendFactor == vk::BlendFactor::eZero &&
+           equation.colorBlendOp == vk::BlendOp::eAdd &&
+           equation.srcAlphaBlendFactor == vk::BlendFactor::eOne &&
+           equation.dstAlphaBlendFactor == vk::BlendFactor::eZero &&
+           equation.alphaBlendOp == vk::BlendOp::eAdd;
+}
+
+// The blending a pipeline is built with, without the state this device sets dynamically
+BlendingState StaticBlending(const Instance& instance, const BlendingState& blending) {
+    BlendingState state = blending;
+    if (instance.IsDynamicBlendEquationSupported()) {
+        // Whether the pipeline blends at all still depends on the equation
+        const bool copies_source = CopiesSource(MakeBlendEquation(blending));
+        state.value = 0;
+        if (copies_source) {
+            state.src_color_blend_factor.Assign(Pica::FramebufferRegs::BlendFactor::One);
+            state.src_alpha_blend_factor.Assign(Pica::FramebufferRegs::BlendFactor::One);
+        }
+    }
+    if (instance.IsDynamicColorWriteMaskSupported()) {
+        state.color_write_mask = 0;
+    }
+    return state;
+}
+
+} // Anonymous namespace
+
 VertexInputState MakeVertexInputState(const Instance& instance, const VertexLayout& layout) {
     VertexInputState state{
         .binding_count = layout.binding_count,
@@ -97,14 +130,7 @@ VertexInputState MakeVertexInputState(const Instance& instance, const VertexLayo
 }
 
 u64 StaticPipelineInfo::OptimizedHash(const Instance& instance, u64 vertex_program_id) const {
-    // Leave the blending state that this device sets dynamically out of the key
-    BlendingState static_blending = blending;
-    if (instance.IsDynamicBlendEquationSupported()) {
-        static_blending.value = 0;
-    }
-    if (instance.IsDynamicColorWriteMaskSupported()) {
-        static_blending.color_write_mask = 0;
-    }
+    const BlendingState static_blending = StaticBlending(instance, blending);
 
     // The vertex input is dynamic state too when the device supports it
     const u64 vertex_layout_hash = instance.IsVertexInputDynamicStateSupported()
@@ -268,7 +294,7 @@ PipelineState::PipelineState(const Instance& instance, PipelineInfo info) {
     const auto& blending = info.state.blending;
     const vk::ColorBlendEquationEXT equation = MakeBlendEquation(blending);
     colorblend_attachment = vk::PipelineColorBlendAttachmentState{
-        .blendEnable = blending.blend_enable,
+        .blendEnable = blending.blend_enable && !CopiesSource(equation),
         .srcColorBlendFactor = equation.srcColorBlendFactor,
         .dstColorBlendFactor = equation.dstColorBlendFactor,
         .colorBlendOp = equation.colorBlendOp,
@@ -488,13 +514,7 @@ vk::UniquePipeline PipelineLibraries::Link(const PipelineInfo& info,
     const u64 vertex_layout = instance.IsVertexInputDynamicStateSupported()
                                   ? 0
                                   : Common::ComputeStructHash64(info.state.vertex_layout);
-    BlendingState blending = info.state.blending;
-    if (instance.IsDynamicBlendEquationSupported()) {
-        blending.value = 0;
-    }
-    if (instance.IsDynamicColorWriteMaskSupported()) {
-        blending.color_write_mask = 0;
-    }
+    const BlendingState blending = StaticBlending(instance, info.state.blending);
     const vk::Pipeline vertex_input =
         Get(key(Part::eVertexInputInterface, vertex_layout),
             false, [&] {
