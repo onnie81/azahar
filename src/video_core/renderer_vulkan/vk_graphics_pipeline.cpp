@@ -465,8 +465,8 @@ vk::UniquePipeline PipelineLibraries::Link(const PipelineInfo& info,
         };
     };
 
-    // The vertex shader is the part that takes long, the only one a draw is spared. Configs with
-    // the same vertex program share its shader.
+    // The shaders are the parts that take long: a draw that cannot wait builds neither of them.
+    // Configs with the same vertex program share its shader.
     const vk::Pipeline pre_rasterization =
         Get(key(Part::ePreRasterizationShaders,
                 reinterpret_cast<std::uintptr_t>(stages[static_cast<u32>(ProgramType::VS)]),
@@ -494,8 +494,8 @@ vk::UniquePipeline PipelineLibraries::Link(const PipelineInfo& info,
     }
 
     const vk::Pipeline fragment =
-        Get(key(Part::eFragmentShader, ids[static_cast<u32>(ProgramType::FS)], attachments), false,
-            [&] {
+        Get(key(Part::eFragmentShader, ids[static_cast<u32>(ProgramType::FS)], attachments),
+            only_ready, [&] {
                 const auto shader = stage_info(ProgramType::FS);
                 return Create(Part::eFragmentShader,
                               {
@@ -509,6 +509,9 @@ vk::UniquePipeline PipelineLibraries::Link(const PipelineInfo& info,
                               },
                               pipeline_cache);
             });
+    if (!fragment) {
+        return {};
+    }
 
     // State the device sets dynamically is left out of the keys
     const u64 vertex_layout = instance.IsVertexInputDynamicStateSupported()
