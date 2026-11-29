@@ -185,6 +185,10 @@ private:
     /// Copies pixel data in interval from the guest VRAM to the host GPU surface
     void UploadSurface(Surface& surface, SurfaceInterval interval);
 
+    /// Fills params of the surface on the GPU from the surfaces holding newer data there than guest
+    /// VRAM, if the runtime can
+    bool RelayoutSurface(SurfaceId surface_id, const SurfaceParams& params);
+
     /// Uploads a custom texture identified with hash to the target surface
     bool UploadCustomSurface(SurfaceId surface_id, SurfaceInterval interval);
 
