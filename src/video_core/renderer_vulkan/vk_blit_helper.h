@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include <array>
 #include <memory>
 #include <unordered_map>
 #include <vector>
@@ -27,6 +28,23 @@ class Scheduler;
 class Surface;
 class DescriptorUpdateQueue;
 
+struct RelayoutInfo {
+    u32 mem_offset;
+    u32 dst_offset;
+    u32 dst_width;
+    u32 dst_height;
+    u32 dst_kind;
+    u32 groups;
+    u32 src_count;
+    std::array<u32, 3> src_offset;
+    std::array<u32, 3> src_width;
+    std::array<u32, 3> src_height;
+    std::array<u32, 3> src_kind;
+    std::array<s32, 3> src_delta;
+    std::array<u32, 3> src_begin;
+    std::array<u32, 3> src_end;
+};
+
 class BlitHelper {
     friend class TextureRuntime;
 
@@ -42,6 +60,11 @@ public:
 
     bool DepthToBuffer(Surface& source, vk::Buffer buffer,
                        const VideoCore::BufferTextureCopy& copy);
+
+    /// Writes staging data for one surface from the staging data of another (vulkan_relayout.comp)
+    void Relayout(vk::Buffer source, vk::Buffer upload, vk::DeviceSize memory_offset,
+                  vk::DeviceSize memory_size, vk::DeviceSize dest_offset, vk::DeviceSize dest_size,
+                  const RelayoutInfo& info);
 
     void ResolveTexture(Surface& surface);
 
@@ -89,16 +112,19 @@ private:
     DescriptorHeap two_textures_provider;
     DescriptorHeap single_texture_provider;
     DescriptorHeap three_textures_provider;
+    DescriptorHeap relayout_provider;
     vk::PipelineLayout compute_pipeline_layout;
     vk::PipelineLayout compute_buffer_pipeline_layout;
     vk::PipelineLayout two_textures_pipeline_layout;
     vk::PipelineLayout single_texture_pipeline_layout;
     vk::PipelineLayout three_textures_pipeline_layout;
+    vk::PipelineLayout relayout_pipeline_layout;
 
     vk::ShaderModule full_screen_vert;
     vk::ShaderModule d24s8_to_rgba8_comp;
     vk::ShaderModule d24s8_to_rgba8_ms_comp;
     vk::ShaderModule depth_to_buffer_comp;
+    vk::ShaderModule relayout_comp;
     vk::ShaderModule blit_depth_stencil_frag;
     vk::ShaderModule bicubic_frag;
     vk::ShaderModule scale_force_frag;
@@ -116,6 +142,7 @@ private:
     vk::Pipeline d24s8_to_rgba8_pipeline;
     vk::Pipeline d24s8_to_rgba8_ms_pipeline;
     vk::Pipeline depth_to_buffer_pipeline;
+    vk::Pipeline relayout_pipeline;
     vk::Pipeline depth_blit_pipeline;
     vk::Sampler linear_sampler;
     vk::Sampler nearest_sampler;

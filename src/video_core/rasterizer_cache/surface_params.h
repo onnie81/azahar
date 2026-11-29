@@ -119,4 +119,13 @@ public:
     std::array<u32, MAX_PICA_LEVELS> mipmap_offsets{};
 };
 
+/// A part of guest memory that a surface holds newer data for than guest memory
+template <class Surface>
+struct RelayoutSource {
+    Surface* surface;
+    SurfaceParams info;
+    u32 begin;
+    u32 end;
+};
+
 } // namespace VideoCore
