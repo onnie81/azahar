@@ -398,7 +398,7 @@ vk::UniquePipeline PipelineLibraries::Link(const PipelineInfo& info,
         };
     };
 
-    // The vertex shader is the part that takes long, the only one a draw is spared
+    // The shaders are the parts that take long: a draw that cannot wait builds neither of them
     const vk::Pipeline pre_rasterization =
         Get(key(Part::ePreRasterizationShaders, ids[static_cast<u32>(ProgramType::VS)],
                 ids[static_cast<u32>(ProgramType::GS)], attachments),
@@ -425,8 +425,8 @@ vk::UniquePipeline PipelineLibraries::Link(const PipelineInfo& info,
     }
 
     const vk::Pipeline fragment =
-        Get(key(Part::eFragmentShader, ids[static_cast<u32>(ProgramType::FS)], attachments), false,
-            [&] {
+        Get(key(Part::eFragmentShader, ids[static_cast<u32>(ProgramType::FS)], attachments),
+            only_ready, [&] {
                 const auto shader = stage_info(ProgramType::FS);
                 return Create(Part::eFragmentShader,
                               {
@@ -440,6 +440,9 @@ vk::UniquePipeline PipelineLibraries::Link(const PipelineInfo& info,
                               },
                               pipeline_cache);
             });
+    if (!fragment) {
+        return {};
+    }
 
     const vk::Pipeline vertex_input =
         Get(key(Part::eVertexInputInterface, Common::ComputeStructHash64(info.state.vertex_layout)),
