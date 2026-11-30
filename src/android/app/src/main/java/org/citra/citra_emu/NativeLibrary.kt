@@ -686,6 +686,24 @@ object NativeLibrary {
 
     external fun loadState(slot: Int)
 
+    const val AUTO_SAVESTATE_FIRST_SLOT = 90
+    const val AUTO_SAVESTATE_SLOTS = 10
+
+    /// Saves on the emulation thread, also while paused, and returns without waiting
+    external fun saveStateNow(slot: Int): Boolean
+
+    /// Waits for the save of saveStateNow, true when it was written
+    external fun awaitSaveState(timeoutMs: Long): Boolean
+
+    external fun deleteState(slot: Int)
+
+    /// Boots the running game again
+    external fun restartEmulation()
+
+    /// Where the top and the bottom (touch) screen are drawn on the surface, each as left, top,
+    /// right, bottom. Zeros for a screen that is not shown
+    external fun getScreenRects(): IntArray?
+
     /**
      * Logs the Citra version, Android version and, CPU.
      */

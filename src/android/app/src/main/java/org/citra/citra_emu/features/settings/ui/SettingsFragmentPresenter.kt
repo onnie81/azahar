@@ -18,6 +18,7 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import kotlin.math.roundToInt
 import org.citra.citra_emu.BuildConfig
 import org.citra.citra_emu.CitraApplication
+import org.citra.citra_emu.NativeLibrary
 import org.citra.citra_emu.R
 import org.citra.citra_emu.display.ScreenLayout
 import org.citra.citra_emu.display.StereoMode
@@ -44,6 +45,7 @@ import org.citra.citra_emu.features.settings.model.view.SubmenuSetting
 import org.citra.citra_emu.features.settings.model.view.SwitchSetting
 import org.citra.citra_emu.features.settings.utils.SettingsFile
 import org.citra.citra_emu.fragments.ResetSettingsDialogFragment
+import org.citra.citra_emu.utils.AutoSaveStates
 import org.citra.citra_emu.utils.BirthdayMonth
 import org.citra.citra_emu.utils.BuildUtil
 import org.citra.citra_emu.utils.GraphicsUtil
@@ -332,6 +334,84 @@ class SettingsFragmentPresenter(
                     )
                 )
             }
+            if (!isPerApp) {
+                addSaveStateSettings(this)
+            }
+        }
+    }
+
+    private fun addSaveStateSettings(sl: ArrayList<SettingsItem>) {
+        sl.apply {
+            add(HeaderSetting(R.string.savestates))
+            add(
+                SliderSetting(
+                    editingSettings,
+                    null,
+                    R.string.auto_save_state_interval,
+                    0,
+                    0,
+                    AutoSaveStates.MAX_INTERVAL,
+                    "min",
+                    defaultValue = AutoSaveStates.DEFAULT_INTERVAL.toFloat(),
+                    decimals = 0,
+                    getValue = { AutoSaveStates.intervalMinutes.toFloat() },
+                    setValue = {
+                        preferences.edit()
+                            .putInt(AutoSaveStates.PREF_INTERVAL, it.roundToInt())
+                            .apply()
+                    },
+                    valueText = {
+                        val minutes = it.roundToInt()
+                        if (minutes == 0) {
+                            settingsActivity.getString(R.string.off)
+                        } else {
+                            settingsActivity.getString(R.string.auto_save_state_every, minutes)
+                        }
+                    }
+                )
+            )
+            add(
+                SwitchSetting(
+                    editingSettings,
+                    null,
+                    R.string.auto_save_state_on_leave,
+                    0,
+                    getValue = { AutoSaveStates.saveOnLeave },
+                    setValue = {
+                        preferences.edit().putBoolean(AutoSaveStates.PREF_ON_LEAVE, it).apply()
+                    }
+                )
+            )
+            add(
+                SwitchSetting(
+                    editingSettings,
+                    null,
+                    R.string.auto_save_state_resume,
+                    0,
+                    getValue = { AutoSaveStates.resumeOnLaunch },
+                    setValue = {
+                        preferences.edit().putBoolean(AutoSaveStates.PREF_RESUME, it).apply()
+                    }
+                )
+            )
+            add(
+                SliderSetting(
+                    editingSettings,
+                    null,
+                    R.string.auto_save_states_kept,
+                    0,
+                    1,
+                    NativeLibrary.AUTO_SAVESTATE_SLOTS,
+                    "",
+                    defaultValue = AutoSaveStates.DEFAULT_KEPT.toFloat(),
+                    decimals = 0,
+                    getValue = { AutoSaveStates.kept.toFloat() },
+                    setValue = {
+                        preferences.edit().putInt(AutoSaveStates.PREF_KEPT, it.roundToInt()).apply()
+                    },
+                    valueText = { it.roundToInt().toString() }
+                )
+            )
         }
     }
 

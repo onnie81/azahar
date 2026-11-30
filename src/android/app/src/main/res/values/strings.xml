@@ -525,6 +525,16 @@
     <string name="emulation_load_state">Load State</string>
     <string name="emulation_empty_state_slot">Slot %1$d</string>
     <string name="emulation_occupied_state_slot">Slot %1$d - %2$tF %2$tR</string>
+    <string name="emulation_automatic_state">Automatic - %1$s</string>
+    <string name="auto_save_state_interval">Automatic Save State</string>
+    <string name="auto_save_state_every">Every %1$d min</string>
+    <string name="auto_save_state_on_leave">Save When Leaving the Game</string>
+    <string name="auto_save_state_resume">Resume on Launch</string>
+    <string name="auto_save_states_kept">Automatic States Kept</string>
+    <string name="auto_save_state_resumed">Resumed %1$s</string>
+    <string name="auto_save_state_time_today">%1$tT</string>
+    <string name="auto_save_state_time">%1$tF %1$tT</string>
+    <string name="auto_save_state_start_over">Start Over</string>
     <string name="emulation_show_fps">Show FPS</string>
     <string name="emulation_haptic_feedback">Haptic Feedback</string>
     <string name="emulation_overlay_options">Overlay Options</string>
