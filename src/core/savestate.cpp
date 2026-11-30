@@ -12,6 +12,7 @@
 #include "common/scm_rev.h"
 #include "common/swap.h"
 #include "common/zstd_compression.h"
+#include "audio_core/hle/hle.h"
 #include "core/core.h"
 #include "core/loader/loader.h"
 #include "core/movie.h"
@@ -194,6 +195,10 @@ void System::SaveState(u32 slot) const {
     std::memset(header.build_name.data(), 0, sizeof(header.build_name));
     std::memcpy(header.build_name.data(), build_fullname.c_str(),
                 std::min(build_fullname.length(), sizeof(header.build_name) - 1));
+    const std::string build_version = Common::g_build_version;
+    std::memset(header.build_version.data(), 0, sizeof(header.build_version));
+    std::memcpy(header.build_version.data(), build_version.c_str(),
+                std::min(build_version.length(), sizeof(header.build_version) - 1));
 
     if (file.WriteBytes(&header, sizeof(header)) != sizeof(header) ||
         file.WriteBytes(buffer.data(), buffer.size()) != buffer.size()) {
@@ -211,6 +216,10 @@ void System::LoadState(u32 slot) {
     auto room_member = Network::GetRoomMember().lock();
     if (room_member && room_member->IsConnected()) {
         throw std::runtime_error("Unable to load while connected to multiplayer");
+    }
+
+    if (!SupportsSaveStates()) {
+        throw std::runtime_error("LLE audio not supported for save states");
     }
 
     const u64 movie_id = movie.GetCurrentMovieID();
@@ -231,9 +240,12 @@ void System::LoadState(u32 slot) {
         // validate header
         SaveStateInfo info;
         info.slot = slot;
-        if (!ValidateSaveState(header, info, title_id, movie_id) ||
-            info.status == SaveStateInfo::ValidationStatus::BuildMismatch) {
+        if (!ValidateSaveState(header, info, title_id, movie_id)) {
             throw std::runtime_error("Invalid savestate");
+        }
+        if (info.status != SaveStateInfo::ValidationStatus::OK) {
+            LOG_WARNING(Core, "Loading a save state of {} {} in {} {}", info.build_name,
+                        info.build_version, Common::g_build_fullname, Common::g_build_version);
         }
 
         if (file.ReadBytes(buffer.data(), buffer.size()) != buffer.size()) {
@@ -246,9 +258,12 @@ void System::LoadState(u32 slot) {
         std::ios_base::binary};
     decompressed.clear();
 
-    // Deserialize
     iarchive ia{sstream};
     ia&* this;
+}
+
+bool System::SupportsSaveStates() const {
+    return dynamic_cast<const AudioCore::DspHle*>(dsp_core.get()) != nullptr;
 }
 
 std::vector<u8> System::SaveStateBuffer() const {
@@ -306,20 +321,14 @@ bool System::LoadStateBuffer(std::vector<u8> buffer) {
         LOG_ERROR(Core, "Save state isn't for the current game");
         return false;
     }
-    // Like loading from a slot: another commit of the same build loads, another build does not
+    if (!SupportsSaveStates()) {
+        LOG_ERROR(Core, "LLE audio not supported for save states");
+        return false;
+    }
     const std::string revision = fmt::format("{:02x}", fmt::join(header.revision, ""));
     if (revision != Common::g_scm_rev) {
-        const std::string build_version =
-            header.zero_2 == 0 ? reinterpret_cast<const char*>(header.build_version.data()) : "";
-        if (build_version != Common::g_build_version) {
-            LOG_ERROR(Core,
-                      "Save state file created by a different build (core: {}, savestate: {})",
-                      Common::g_build_version, build_version);
-            return false;
-        }
-        LOG_WARNING(Core,
-                    "Save state file created from a different revision (core: {}, savestate: {})",
-                    Common::g_scm_rev, revision);
+        LOG_WARNING(Core, "Loading a save state of revision {} in revision {}", revision,
+                    Common::g_scm_rev);
     }
 
     std::vector<u8> state(buffer.begin() + sizeof(CSTHeader), buffer.end());
@@ -330,9 +339,13 @@ bool System::LoadStateBuffer(std::vector<u8> buffer) {
         std::ios_base::binary};
     decompressed.clear();
 
-    // Deserialize
-    iarchive ia{sstream};
-    ia&* this;
+    try {
+        iarchive ia{sstream};
+        ia&* this;
+    } catch (const std::exception& e) {
+        LOG_ERROR(Core, "Could not load the save state: {}", e.what());
+        return false;
+    }
 
     return true;
 }
