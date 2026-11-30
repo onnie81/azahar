@@ -384,7 +384,7 @@
     <string name="audio_emulation">Audio Emulation</string>
     <string name="audio_emulation_hle">HLE</string>
     <string name="audio_emulation_lle">LLE</string>
-    <string name="audio_emulation_lle_multi_core">LLE Multi-core</string>
+    <string name="audio_emulation_lle_multi_core">LLE Multi-Core</string>
     <string name="dsp_lle_jit">DSP JIT</string>
     <string name="sound_output_mode">Sound Output Mode</string>
 
