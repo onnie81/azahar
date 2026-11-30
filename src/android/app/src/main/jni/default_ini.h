@@ -465,7 +465,7 @@ static const char* android_config_default_file_content = (BOOST_HANA_STRING(R"(
 # 0 (default): HLE, 1: LLE, 2: LLE multithreaded
 )") DECLARE_KEY(audio_emulation) BOOST_HANA_STRING(R"(
 
-# Whether LLE audio emulation uses the JIT where the host supports it (x86-64)
+# Whether LLE audio emulation uses the JIT where the host supports it (x86-64, arm64)
 # 0: No, 1 (default): Yes
 )") DECLARE_KEY(enable_dsp_lle_jit) BOOST_HANA_STRING(R"(
 
