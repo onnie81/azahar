@@ -291,6 +291,9 @@ private:
     /// Each DSP pipe has an associated interrupt
     std::array<std::shared_ptr<Kernel::Event>, AudioCore::num_dsp_pipe> pipes = {{}};
 
+    /// Passes the application's signals of the semaphore event to the DSP
+    void SetSemaphoreNotifier();
+
     template <class Archive>
     void serialize(Archive& ar, const unsigned int) {
         DEBUG_SERIALIZATION_POINT;
@@ -300,6 +303,10 @@ private:
         ar & interrupt_zero;
         ar & interrupt_one;
         ar & pipes;
+        if (Archive::is_loading::value && semaphore_event) {
+            // The callback is not part of the state
+            SetSemaphoreNotifier();
+        }
     }
     friend class boost::serialization::access;
 };
