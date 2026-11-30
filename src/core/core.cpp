@@ -740,6 +740,37 @@ void System::HandOverDspToLle(std::unique_ptr<AudioCore::DspHle> hle) {
     }
 }
 
+void System::HandOverDspToHle() {
+    auto& lle = static_cast<AudioCore::DspLle&>(*dsp_core);
+    const auto dsp = service_manager->GetService<Service::DSP::DSP_DSP>("dsp::DSP");
+    if (!dsp) {
+        return;
+    }
+    std::vector<u8> component = lle.GetLoadedComponent();
+    if (component.empty()) {
+        component =
+            Service::DSP::FindComponent({memory->GetFCRAMPointer(0), Memory::FCRAM_N3DS_SIZE});
+    }
+    auto handover = lle.HandOverToHle(component, dsp->GetPresetSemaphore());
+    if (!handover) {
+        LOG_WARNING(Core, "Could not move the DSP of this save state to HLE, using LLE");
+        return;
+    }
+    const auto& [state, relocations] = *handover;
+    dsp_core.reset();
+    timing->RemoveEvent(
+        timing->RegisterEvent(AudioCore::DspLle::SliceEventName, [](std::uintptr_t, int) {}));
+    auto hle = std::make_unique<AudioCore::DspHle>(*this, *memory, *timing);
+    hle->TakeOverFromLle(state, component, dsp->HasPipeEvent(AudioCore::DspPipe::Binary));
+    dsp_core = std::move(hle);
+    SetUpDspOutput();
+    dsp->ConnectDsp();
+    if (state.started) {
+        RelocateDspPointers(*this, relocations);
+        LOG_INFO(Core, "Moved the DSP from LLE to HLE");
+    }
+}
+
 void System::Reschedule() {
     if (!curr_core_reschedule_pending) {
         return;
@@ -1150,9 +1181,10 @@ void System::serialize(Archive& ar, const unsigned int file_version) {
     }
     ar & mem_mode;
 
-    // HLE states load with LLE selected, the DSP is moved to LLE once all is loaded. LLE states
-    // run on LLE until the next boot.
+    // A state loads with the DSP it was saved with, which is moved to the one selected once all is
+    // loaded.
     bool dsp_lle = dynamic_cast<AudioCore::DspLle*>(dsp_core.get()) != nullptr;
+    bool lle_to_hand_over = false;
     if (file_version >= 2) {
         ar & dsp_lle;
     } else {
@@ -1168,7 +1200,7 @@ void System::serialize(Archive& ar, const unsigned int file_version) {
             Init(*m_emu_window, m_secondary_window, mem_mode, num_cores);
 
         if (dsp_lle && dynamic_cast<AudioCore::DspLle*>(dsp_core.get()) == nullptr) {
-            LOG_INFO(Core, "Using LLE audio emulation for this save state");
+            lle_to_hand_over = true;
             dsp_core.reset();
             timing->RegisterEvent(AudioCore::DspHle::TickEventName, [](std::uintptr_t, int) {});
             CreateDspCore(true);
@@ -1209,6 +1241,8 @@ void System::serialize(Archive& ar, const unsigned int file_version) {
         timing->UnlockEventQueue();
         if (hle_to_hand_over) {
             HandOverDspToLle(std::move(hle_to_hand_over));
+        } else if (lle_to_hand_over) {
+            HandOverDspToHle();
         }
         cheat_engine.Connect(cheats_pid);
 

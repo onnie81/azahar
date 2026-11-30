@@ -6,6 +6,7 @@
 
 #include <array>
 #include <memory>
+#include <span>
 #include <vector>
 #include <boost/serialization/export.hpp>
 #include "audio_core/audio_types.h"
@@ -23,6 +24,8 @@ class MemorySystem;
 }
 
 namespace AudioCore {
+
+struct DspFirmwareState;
 
 class DspHle final : public DspInterface {
 public:
@@ -50,6 +53,13 @@ public:
 
     /// Writes in the configuration everything the DSP plays, for a DSP that starts afresh
     void PrepareHandOver();
+
+    /**
+     * Goes on where the firmware is, for an application that ran on LLE so far. With aac_decoder,
+     * the AAC decoder is initialized as the application did.
+     */
+    void TakeOverFromLle(const DspFirmwareState& state, std::span<const u8> component,
+                         bool aac_decoder);
 
     static constexpr const char* TickEventName = "AudioCore::DspHle::tick_event";
 

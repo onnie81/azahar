@@ -3,6 +3,8 @@
 // Refer to the LICENSE.txt file included.
 
 #include <algorithm>
+#include <cstring>
+#include <limits>
 
 #include <boost/serialization/array.hpp>
 #include <boost/serialization/base_object.hpp>
@@ -18,6 +20,7 @@
 #include "audio_core/hle/mixers.h"
 #include "audio_core/hle/shared_memory.h"
 #include "audio_core/hle/source.h"
+#include "audio_core/lle/lle.h"
 #include "audio_core/sink.h"
 #include "common/archives.h"
 #include "common/assert.h"
@@ -55,6 +58,7 @@ public:
 
     DspState GetDspState() const;
     void PrepareHandOver();
+    void TakeOverFromLle(const DspFirmwareState& state, bool init_aac_decoder);
 
     u16 RecvData(u32 register_number);
     bool RecvDataIsReady(u32 register_number) const;
@@ -85,6 +89,10 @@ private:
 
     DspState dsp_state = DspState::Off;
     std::array<std::vector<u8>, num_dsp_pipe> pipe_data{};
+
+    // After a takeover from LLE the first frames are silenced, and the sound fades in after them.
+    static constexpr u32 TakeOverMuteFrames = 2;
+    u32 takeover_frames = std::numeric_limits<u32>::max();
 
     // On hardware, the DSP firmware enters sleep at its next audio frame, only then sending the
     // pipe reply and its interrupt, and sets reply register 0 two frames later. We need to emulate
@@ -154,6 +162,32 @@ DspHle::Impl::~Impl() {
 
 DspState DspHle::Impl::GetDspState() const {
     return dsp_state;
+}
+
+void DspHle::Impl::TakeOverFromLle(const DspFirmwareState& state, bool init_aac_decoder) {
+    if (!state.started) {
+        return;
+    }
+    std::memcpy(&dsp_memory->region_0, state.regions[0].data(), sizeof(HLE::SharedMemory));
+    std::memcpy(&dsp_memory->region_1, state.regions[1].data(), sizeof(HLE::SharedMemory));
+    const std::array<const HLE::SourceConfiguration*, 2> regions{
+        &ReadRegion().source_configurations, &WriteRegion().source_configurations};
+    for (std::size_t i = 0; i < sources.size(); ++i) {
+        sources[i].TakeOver(state.configurations[i], state.adpcm_coefficients[i], state.statuses[i],
+                            {&regions[0]->config[i], &regions[1]->config[i]},
+                            state.fcram_addresses);
+    }
+    mixers.TakeOver(state.dsp_configuration);
+    if (init_aac_decoder) {
+        HLE::BinaryMessage request{};
+        request.header.codec = HLE::DecoderCodec::DecodeAAC;
+        request.header.cmd = HLE::DecoderCommand::Init;
+        request.header.result = HLE::ResultStatus::Success;
+        request.decode_aac_init = {1, 0xFFFFFFFF, 1, 0, 1, 0x20};
+        aac_decoder->ProcessRequest(request);
+    }
+    dsp_state = DspState::On;
+    takeover_frames = 0;
 }
 
 void DspHle::Impl::PrepareHandOver() {
@@ -468,6 +502,19 @@ bool DspHle::Impl::Tick() {
         // TODO: Check dsp::DSP semaphore (which indicates emulated application has finished writing
         // to shared memory region)
         current_frame = GenerateCurrentFrame();
+        if (takeover_frames <= TakeOverMuteFrames) {
+            if (takeover_frames < TakeOverMuteFrames) {
+                current_frame.fill({});
+            } else {
+                for (std::size_t i = 0; i < current_frame.size(); ++i) {
+                    for (auto& sample : current_frame[i]) {
+                        sample = static_cast<s16>(sample * static_cast<s32>(i) /
+                                                  static_cast<s32>(current_frame.size()));
+                    }
+                }
+            }
+            ++takeover_frames;
+        }
 
         parent.OutputFrame(std::move(current_frame));
     }
@@ -563,6 +610,12 @@ DspState DspHle::GetDspState() const {
 
 void DspHle::PrepareHandOver() {
     impl->PrepareHandOver();
+}
+
+void DspHle::TakeOverFromLle(const DspFirmwareState& state, std::span<const u8> component,
+                             bool aac_decoder) {
+    loaded_component.assign(component.begin(), component.end());
+    impl->TakeOverFromLle(state, aac_decoder);
 }
 
 } // namespace AudioCore
