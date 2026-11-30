@@ -531,4 +531,121 @@ SourceStatus::Status Source::GetCurrentStatus() {
     return ret;
 }
 
+void Source::WriteConfig(SourceConfiguration::Configuration& config,
+                         s16_le (&adpcm_coeffs)[16]) const {
+    // The application writes only what it changes, so the configuration may be of long ago. What
+    // it changed and was not taken yet stays. A paused source keeps its buffers, and plays on from
+    // them when it is enabled again.
+    if (!state.enabled && state.current_buffer.empty() && state.input_queue.empty()) {
+        return;
+    }
+    if (state.enabled && !config.enable_dirty) {
+        config.enable = 1;
+        config.enable_dirty.Assign(1);
+    }
+    if (!config.sync_count_dirty) {
+        config.sync_count = state.sync_count;
+        config.sync_count_dirty.Assign(1);
+    }
+    for (std::size_t mix = 0; mix < state.gain.size(); ++mix) {
+        const u32 dirty = 1u << (config.gain_0_dirty.position + mix);
+        if (config.dirty_raw & dirty) {
+            continue;
+        }
+        for (std::size_t channel = 0; channel < state.gain[mix].size(); ++channel) {
+            config.gain[mix][channel] = state.gain[mix][channel];
+        }
+        config.dirty_raw = config.dirty_raw | dirty;
+    }
+    if (!config.rate_multiplier_dirty) {
+        config.rate_multiplier = state.rate_multiplier;
+        config.rate_multiplier_dirty.Assign(1);
+    }
+    if (!config.interpolation_dirty) {
+        config.interpolation_mode = state.interpolation_mode;
+        config.interpolation_dirty.Assign(1);
+    }
+    if (!config.mono_or_stereo_dirty) {
+        config.mono_or_stereo.Assign(state.mono_or_stereo);
+        config.mono_or_stereo_dirty.Assign(1);
+    }
+    if (!config.format_dirty) {
+        config.format.Assign(state.format);
+        config.format_dirty.Assign(1);
+    }
+    if (!config.adpcm_coefficients_dirty) {
+        std::copy(state.adpcm_coeffs.begin(), state.adpcm_coeffs.end(), adpcm_coeffs);
+        config.adpcm_coefficients_dirty.Assign(1);
+    }
+    if (!config.filters_enabled_dirty && !config.simple_filter_dirty &&
+        !config.biquad_filter_dirty) {
+        state.filters.WriteConfig(config);
+    }
+
+    // The application may have given buffers that were not taken yet, those stay.
+    if (!config.embedded_buffer_dirty && !state.current_buffer.empty()) {
+        const u32 position = state.current_sample_number;
+        u32 start = position;
+        bool playable = true;
+        if (state.current_buffer_format == Format::ADPCM) {
+            // ADPCM decodes in frames of 14 samples with the two samples before as history, so
+            // start at a frame of which the history is still in the buffer.
+            constexpr u32 FrameSamples = 14;
+            constexpr u32 FrameBytes = 8;
+            start = (position + 2 + FrameSamples - 1) / FrameSamples * FrameSamples;
+            const u8* header = memory_system->GetPhysicalPointer(
+                state.current_buffer_physical_address + start / FrameSamples * FrameBytes);
+            playable = header && start < state.current_buffer_length &&
+                       start - position <= state.current_buffer.size();
+            if (playable) {
+                config.adpcm_ps = *header;
+                config.adpcm_yn[0] = state.current_buffer[start - position - 1][0];
+                config.adpcm_yn[1] = state.current_buffer[start - position - 2][0];
+                config.adpcm_dirty.Assign(1);
+            }
+        }
+        if (playable) {
+            config.physical_address = state.current_buffer_physical_address;
+            config.length = state.current_buffer_length;
+            config.buffer_id = state.current_buffer_id;
+            config.is_looping.Assign(state.current_buffer_is_looping);
+            config.play_position = start;
+            config.embedded_buffer_dirty.Assign(1);
+            config.play_position_dirty.Assign(1);
+        }
+    }
+
+    // A looping buffer is queued again after it plays, the DSP loops it by itself.
+    auto queue = state.input_queue;
+    const auto skip_loops = [&queue] {
+        while (!queue.empty() && queue.top().has_played) {
+            queue.pop();
+        }
+    };
+    skip_loops();
+    for (u32 i = 0; i < 4 && !queue.empty(); ++i) {
+        if (config.buffers_dirty & (1 << i)) {
+            continue;
+        }
+        const Buffer& buffer = queue.top();
+        auto& slot = config.buffers[i];
+        slot.physical_address = buffer.physical_address;
+        slot.length = buffer.length;
+        slot.adpcm_ps = buffer.adpcm_ps;
+        slot.adpcm_yn[0] = buffer.adpcm_yn[0];
+        slot.adpcm_yn[1] = buffer.adpcm_yn[1];
+        slot.adpcm_dirty = buffer.adpcm_dirty;
+        slot.is_looping = buffer.is_looping;
+        slot.buffer_id = buffer.buffer_id;
+        config.buffers_dirty = config.buffers_dirty | (1 << i);
+        config.buffer_queue_dirty.Assign(1);
+        queue.pop();
+        skip_loops();
+    }
+    if (!queue.empty()) {
+        LOG_WARNING(Audio_DSP, "source_id={} {} queued buffers do not fit", source_id,
+                    queue.size());
+    }
+}
+
 } // namespace AudioCore::HLE

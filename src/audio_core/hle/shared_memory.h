@@ -574,4 +574,41 @@ static_assert(offsetof(SharedMemory, unknown14) % 2 == 0,
 #undef INSERT_PADDING_DSPWORDS
 #undef ASSERT_DSP_STRUCT
 
+/// A structure the DSP shares with the application, in DSP words in the first region. The
+/// application points at the structure or at one of its elements.
+struct StructLocation {
+    u16 address;
+    u16 size;
+    u16 element;
+};
+
+#define HLE_STRUCT_LOCATION(name, element_size)                                                    \
+    StructLocation {                                                                               \
+        static_cast<u16>(0x8000 + offsetof(SharedMemory, name) / 2),                               \
+            static_cast<u16>(sizeof(SharedMemory::name) / 2),                                      \
+            static_cast<u16>((element_size) / 2)                                                   \
+    }
+
+/// Where HLE has the structures, in the order the DSP gives their addresses
+inline constexpr std::array<StructLocation, 15> struct_locations{
+    HLE_STRUCT_LOCATION(frame_counter, sizeof(u16)),
+    HLE_STRUCT_LOCATION(source_configurations, sizeof(SourceConfiguration::Configuration)),
+    HLE_STRUCT_LOCATION(source_statuses, sizeof(SourceStatus::Status)),
+    HLE_STRUCT_LOCATION(adpcm_coefficients, sizeof(AdpcmCoefficients::coeff[0])),
+    HLE_STRUCT_LOCATION(dsp_configuration, sizeof(DspConfiguration)),
+    HLE_STRUCT_LOCATION(dsp_status, sizeof(DspStatus)),
+    HLE_STRUCT_LOCATION(final_samples, sizeof(FinalMixSamples)),
+    HLE_STRUCT_LOCATION(intermediate_mix_samples,
+                        sizeof(IntermediateMixSamples::Samples::pcm32[0])),
+    HLE_STRUCT_LOCATION(compressor, sizeof(Compressor)),
+    HLE_STRUCT_LOCATION(dsp_debug, sizeof(SharedMemory::dsp_debug)),
+    HLE_STRUCT_LOCATION(unknown10, sizeof(SharedMemory::unknown10)),
+    HLE_STRUCT_LOCATION(unknown11, sizeof(SharedMemory::unknown11)),
+    HLE_STRUCT_LOCATION(unknown12, sizeof(SharedMemory::unknown12)),
+    HLE_STRUCT_LOCATION(unknown13, sizeof(SharedMemory::unknown13)),
+    HLE_STRUCT_LOCATION(unknown14, sizeof(SharedMemory::unknown14)),
+};
+
+#undef HLE_STRUCT_LOCATION
+
 } // namespace AudioCore::HLE

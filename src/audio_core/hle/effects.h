@@ -21,6 +21,9 @@ public:
 
     void ParseConfig(DspConfiguration::DelayEffect& config, std::size_t index);
 
+    /// Writes the effect's configuration, with its dirty flags. The work buffer is not known.
+    void WriteConfig(DspConfiguration::DelayEffect& config) const;
+
     void ProcessFrame(QuadFrame32& frame);
 
     bool IsEnabled() const {
