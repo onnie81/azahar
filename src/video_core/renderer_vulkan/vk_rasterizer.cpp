@@ -737,6 +737,16 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
         return true;
     }
 
+    // The pass loads the multisampled images, which lack what was written to the surfaces
+    // outside of passes since
+    if (framebuffer->Samples() > 1) {
+        for (const VideoCore::SurfaceId id : {framebuffer->color_id, framebuffer->depth_id}) {
+            if (id && res_cache.GetSurface(id).msaa_stale) {
+                runtime.SeedMultisampled(res_cache.GetSurface(id));
+            }
+        }
+    }
+
     // A pass that is open on these attachments and one more goes on, and the draw leaves
     // the one it did not ask for alone
     const auto use_attachments = [&](bool of_open_pass) {
