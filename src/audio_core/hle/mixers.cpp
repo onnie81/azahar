@@ -245,4 +245,71 @@ DspStatus Mixers::GetCurrentStatus() const {
     return status;
 }
 
+void Mixers::WriteConfig(DspConfiguration& config, const DspConfiguration& other) const {
+    // What the mixers do not keep the application usually sets once, in one region: the value of
+    // the other region is taken where this one has none.
+    const auto keep = [&config, &other](auto& field, const auto& other_field, u32 dirty) {
+        if ((config.dirty_raw & dirty) == 0) {
+            if (field == 0) {
+                field = other_field;
+            }
+            config.dirty_raw = config.dirty_raw | dirty;
+        }
+    };
+    keep(config.output_buffer_count, other.output_buffer_count,
+         decltype(config.output_buffer_count_dirty)::mask);
+    keep(config.clipping_mode, other.clipping_mode, decltype(config.clipping_mode_dirty)::mask);
+    keep(config.headphones_connected, other.headphones_connected,
+         decltype(config.headphones_connected_dirty)::mask);
+    keep(config.surround_depth, other.surround_depth, decltype(config.surround_depth_dirty)::mask);
+    keep(config.surround_speaker_position, other.surround_speaker_position,
+         decltype(config.surround_speaker_position_dirty)::mask);
+    keep(config.rear_ratio, other.rear_ratio, decltype(config.rear_ratio_dirty)::mask);
+    keep(config.aux_front_bypass[0], other.aux_front_bypass[0],
+         decltype(config.aux_front_bypass_0_dirty)::mask);
+    keep(config.aux_front_bypass[1], other.aux_front_bypass[1],
+         decltype(config.aux_front_bypass_1_dirty)::mask);
+    if (!config.sync_mode_dirty) {
+        if (config.sync_mode == 0) {
+            config.sync_mode = other.sync_mode;
+        }
+        config.sync_mode_dirty.Assign(1);
+    }
+
+    // What the application changed and was not taken yet stays.
+    if (!config.master_volume_dirty) {
+        config.master_volume = state.intermediate_mixer_volume[0];
+        config.master_volume_dirty.Assign(1);
+    }
+    if (!config.aux_return_volume_0_dirty) {
+        config.aux_return_volume[0] = state.intermediate_mixer_volume[1];
+        config.aux_return_volume_0_dirty.Assign(1);
+    }
+    if (!config.aux_return_volume_1_dirty) {
+        config.aux_return_volume[1] = state.intermediate_mixer_volume[2];
+        config.aux_return_volume_1_dirty.Assign(1);
+    }
+    if (!config.output_format_dirty) {
+        config.output_format = state.output_format;
+        config.output_format_dirty.Assign(1);
+    }
+    for (std::size_t i = 0; i < 2; ++i) {
+        const u32 bus_dirty = 1u << (config.aux_bus_enable_0_dirty.position + i);
+        if ((config.dirty_raw & bus_dirty) == 0) {
+            config.aux_bus_enable[i] = state.aux_bus_enable[i] ? 1 : 0;
+            config.dirty_raw = config.dirty_raw | bus_dirty;
+        }
+        const u32 delay_dirty = 1u << (config.delay_effect_0_dirty.position + i);
+        auto& delay = config.delay_effect[i];
+        if ((config.dirty_raw & delay_dirty) == 0) {
+            state.delay_effect[i].WriteConfig(delay);
+            if (delay.enable && delay.work_buffer_address == 0) {
+                delay.work_buffer_address = other.delay_effect[i].work_buffer_address;
+                delay.outputs = other.delay_effect[i].outputs;
+            }
+            config.dirty_raw = config.dirty_raw | delay_dirty;
+        }
+    }
+}
+
 } // namespace AudioCore::HLE

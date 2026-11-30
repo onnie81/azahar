@@ -5,6 +5,8 @@
 #pragma once
 
 #include <memory>
+#include <span>
+#include <vector>
 #include <boost/serialization/array.hpp>
 #include <boost/serialization/base_object.hpp>
 #include <boost/serialization/shared_ptr.hpp>
@@ -32,6 +34,19 @@ public:
 
     /// Signal interrupt on pipe
     void SignalInterrupt(InterruptType type, AudioCore::DspPipe pipe);
+
+    /// Has the DSP emulation signal its interrupts to this service
+    void ConnectDsp();
+
+    /// The semaphore value the application sets when it signals the semaphore event
+    u16 GetPresetSemaphore() const {
+        return preset_semaphore;
+    }
+
+    /// Whether the application has an event for the interrupts of a pipe
+    bool HasPipeEvent(AudioCore::DspPipe pipe) const {
+        return pipes[static_cast<std::size_t>(pipe)] != nullptr;
+    }
 
 private:
     /**
@@ -312,6 +327,9 @@ private:
 };
 
 void InstallInterfaces(Core::System& system);
+
+/// Finds a valid DSP component in memory, as applications may keep the component they loaded
+std::vector<u8> FindComponent(std::span<const u8> memory);
 
 } // namespace Service::DSP
 

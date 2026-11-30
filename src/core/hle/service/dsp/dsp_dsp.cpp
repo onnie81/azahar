@@ -2,8 +2,10 @@
 // Licensed under GPLv3 or any later version
 // Refer to the LICENSE.txt file included.
 
+#include <algorithm>
 #include <array>
 #include <cstring>
+#include <functional>
 #include <span>
 #include <cryptopp/sha.h>
 #include "audio_core/audio_types.h"
@@ -92,6 +94,34 @@ bool IsValidComponent(std::span<const u8> component) {
 }
 
 } // namespace
+
+std::vector<u8> FindComponent(std::span<const u8> memory) {
+    constexpr std::array<u8, 4> Magic{'D', 'S', 'P', '1'};
+    constexpr std::size_t MagicOffset = 0x100;
+    if (memory.size() <= MagicOffset) {
+        return {};
+    }
+    const std::boyer_moore_horspool_searcher searcher(Magic.begin(), Magic.end());
+    auto it = memory.begin() + MagicOffset;
+    while (true) {
+        it = std::search(it, memory.end(), searcher);
+        if (it == memory.end()) {
+            return {};
+        }
+        const std::size_t start = static_cast<std::size_t>(it - memory.begin()) - MagicOffset;
+        u32 size{};
+        if (memory.end() - it >= 8) {
+            std::memcpy(&size, &*(it + 4), sizeof(size));
+        }
+        if (size >= 0x300 && size <= memory.size() - start) {
+            const auto component = memory.subspan(start, size);
+            if (IsValidComponent(component)) {
+                return {component.begin(), component.end()};
+            }
+        }
+        ++it;
+    }
+}
 
 void DSP_DSP::RecvData(Kernel::HLERequestContext& ctx) {
     IPC::RequestParser rp(ctx);
@@ -491,8 +521,12 @@ DSP_DSP::DSP_DSP(Core::System& system)
         system.Kernel().CreateEvent(Kernel::ResetType::OneShot, "DSP_DSP::semaphore_event");
 
     SetSemaphoreNotifier();
+    ConnectDsp();
+}
 
-    system.DSP().SetInterruptHandler([dsp_ref = this, &system](InterruptType type, DspPipe pipe) {
+void DSP_DSP::ConnectDsp() {
+    system.DSP().SetInterruptHandler([dsp_ref = this, &system = system](InterruptType type,
+                                                                        DspPipe pipe) {
         std::scoped_lock lock{system.Kernel().GetHLELock()};
         if (dsp_ref) {
             dsp_ref->SignalInterrupt(type, pipe);
