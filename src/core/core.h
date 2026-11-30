@@ -426,9 +426,6 @@ public:
 
     bool LoadStateBuffer(std::vector<u8> buffer);
 
-    /// Whether the running emulation can be saved to and loaded from a save state
-    bool SupportsSaveStates() const;
-
     /// Applies any changes to settings to this core instance.
     void ApplySettings();
 
@@ -505,6 +502,9 @@ private:
 
     /// Reschedule the core emulation
     void Reschedule();
+
+    /// Creates the DSP emulation, LLE or HLE
+    void CreateDspCore(bool lle);
 
     /// Registers the bundle being run, if any, and scans the installed titles in AM. Done at boot
     /// and after a savestate load, which creates AM again.
@@ -639,4 +639,4 @@ private:
 
 } // namespace Core
 
-BOOST_CLASS_VERSION(Core::System, 1)
+BOOST_CLASS_VERSION(Core::System, 2)

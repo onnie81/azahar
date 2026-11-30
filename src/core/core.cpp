@@ -570,6 +570,20 @@ double System::GetStableFrameTimeScale() {
     return perf_stats->GetStableFrameTimeScale();
 }
 
+void System::CreateDspCore(bool lle) {
+    if (lle) {
+        const bool multithread = Settings::values.audio_emulation.GetValue() ==
+                                 Settings::AudioEmulation::LLEMultithreaded;
+        dsp_core = std::make_unique<AudioCore::DspLle>(
+            *this, multithread, Settings::values.enable_dsp_lle_jit.GetValue());
+    } else {
+        dsp_core = std::make_unique<AudioCore::DspHle>(*this);
+    }
+    dsp_core->SetSink(Settings::values.output_type.GetValue(),
+                      Settings::values.output_device.GetValue());
+    dsp_core->EnableStretching(Settings::values.enable_audio_stretching.GetValue());
+}
+
 void System::Reschedule() {
     if (!curr_core_reschedule_pending) {
         return;
@@ -656,18 +670,7 @@ System::ResultStatus System::Init(Frontend::EmuWindow& emu_window,
     kernel->SetCPUs(cpu_cores);
     kernel->SetRunningCPU(cpu_cores[0].get());
 
-    const auto audio_emulation = Settings::values.audio_emulation.GetValue();
-    if (audio_emulation == Settings::AudioEmulation::HLE) {
-        dsp_core = std::make_unique<AudioCore::DspHle>(*this);
-    } else {
-        const bool multithread = audio_emulation == Settings::AudioEmulation::LLEMultithreaded;
-        dsp_core = std::make_unique<AudioCore::DspLle>(
-            *this, multithread, Settings::values.enable_dsp_lle_jit.GetValue());
-    }
-
-    dsp_core->SetSink(Settings::values.output_type.GetValue(),
-                      Settings::values.output_device.GetValue());
-    dsp_core->EnableStretching(Settings::values.enable_audio_stretching.GetValue());
+    CreateDspCore(Settings::values.audio_emulation.GetValue() != Settings::AudioEmulation::HLE);
 
     service_manager = std::make_unique<Service::SM::ServiceManager>(*this);
     archive_manager = std::make_unique<Service::FS::ArchiveManager>(*this);
@@ -991,6 +994,13 @@ void System::serialize(Archive& ar, const unsigned int file_version) {
     }
     ar & mem_mode;
 
+    bool dsp_lle = dynamic_cast<AudioCore::DspLle*>(dsp_core.get()) != nullptr;
+    if (file_version >= 2) {
+        ar & dsp_lle;
+    } else {
+        dsp_lle = false;
+    }
+
     if (Archive::is_loading::value) {
         // When loading, we want to make sure any lingering state gets cleared out before we begin.
         // Shutdown, but persist a few things between loads...
@@ -998,6 +1008,16 @@ void System::serialize(Archive& ar, const unsigned int file_version) {
 
         [[maybe_unused]] const System::ResultStatus result =
             Init(*m_emu_window, m_secondary_window, mem_mode, num_cores);
+
+        // A state runs on the DSP emulation it was saved with, until the next boot.
+        if (dsp_lle != (dynamic_cast<AudioCore::DspLle*>(dsp_core.get()) != nullptr)) {
+            LOG_INFO(Core, "Using {} audio emulation for this save state", dsp_lle ? "LLE" : "HLE");
+            dsp_core.reset();
+            timing->RegisterEvent(
+                dsp_lle ? AudioCore::DspHle::TickEventName : AudioCore::DspLle::SliceEventName,
+                [](std::uintptr_t, int) {});
+            CreateDspCore(dsp_lle);
+        }
     }
 
     // Flush on save, don't flush on load
@@ -1011,12 +1031,11 @@ void System::serialize(Archive& ar, const unsigned int file_version) {
     ar&* archive_manager.get();
 
     // NOTE: DSP doesn't like being destroyed and recreated. So instead we do an inline
-    // serialization; this means that the DSP Settings need to match for loading to work.
-    auto dsp_hle = dynamic_cast<AudioCore::DspHle*>(dsp_core.get());
-    if (dsp_hle) {
+    // serialization.
+    if (auto dsp_hle = dynamic_cast<AudioCore::DspHle*>(dsp_core.get())) {
         ar&* dsp_hle;
     } else {
-        throw std::runtime_error("LLE audio not supported for save states");
+        ar&* static_cast<AudioCore::DspLle*>(dsp_core.get());
     }
 
     ar&* memory.get();

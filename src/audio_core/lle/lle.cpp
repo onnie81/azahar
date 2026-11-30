@@ -10,9 +10,16 @@
 #include <limits>
 #include <mutex>
 #include <thread>
+#include <stdexcept>
+#include <utility>
 #include <vector>
+#include <boost/serialization/array.hpp>
+#include <boost/serialization/base_object.hpp>
+#include <boost/serialization/deque.hpp>
+#include <boost/serialization/vector.hpp>
 #include <teakra/teakra.h>
 #include "audio_core/lle/lle.h"
+#include "common/archives.h"
 #include "common/assert.h"
 #include "common/bit_field.h"
 #include "common/swap.h"
@@ -140,7 +147,8 @@ struct DspLle::Impl final {
         : teakra(Teakra::UserConfig{.dsp_memory = memory.GetDspMemory(0), .use_jit = use_jit}),
           core_timing(timing), multithread(multithread) {
         teakra_slice_event = core_timing.RegisterEvent(
-            "DSP slice", [this](u64, int late) { TeakraSliceEvent(static_cast<u64>(late)); });
+            DspLle::SliceEventName,
+            [this](u64, int late) { TeakraSliceEvent(static_cast<u64>(late)); });
     }
 
     ~Impl() {
@@ -175,9 +183,23 @@ struct DspLle::Impl final {
     // sees writes queued while it runs.
     static constexpr u64 HostWritePollInterval = 2048;
 
+    enum class HostWriteKind : u8 {
+        Semaphore,
+        Data,
+    };
     struct HostWrite {
         u64 arrival_cycle;
-        std::function<void()> apply;
+        HostWriteKind kind;
+        u8 index;
+        u16 value;
+
+        template <class Archive>
+        void serialize(Archive& ar, const unsigned int) {
+            ar & arrival_cycle;
+            ar & kind;
+            ar & index;
+            ar & value;
+        }
     };
     std::mutex host_mutex;
     std::deque<HostWrite> host_writes;
@@ -195,7 +217,7 @@ struct DspLle::Impl final {
     u64 sync_cycles = 0;
     s64 sync_ticks = 0;
 
-    void QueueHostWrite(std::function<void()> apply) {
+    void QueueHostWrite(HostWriteKind kind, u8 index, u16 value) {
         const s64 elapsed = std::max<s64>(core_timing.GetGlobalTicks() - sync_ticks, 0);
         // The DSP runs at half the ARM clock.
         const u64 arm_cycles = sync_cycles + static_cast<u64>(elapsed) / 2;
@@ -205,7 +227,19 @@ struct DspLle::Impl final {
         const u64 arrival =
             std::max(std::max(arm_cycles, step_end.load()) + HostWriteLatency, last_arrival);
         last_arrival = arrival;
-        host_writes.push_back({arrival, std::move(apply)});
+        host_writes.push_back({arrival, kind, index, value});
+    }
+
+    void ApplyHostWrite(const HostWrite& write) {
+        if (write.kind == HostWriteKind::Semaphore) {
+            teakra.SetSemaphore(write.value);
+            return;
+        }
+        {
+            std::lock_guard lock(host_mutex);
+            index_data_pending[write.index] = false;
+        }
+        teakra.SendData(write.index, write.value);
     }
 
     void ResetTiming() {
@@ -227,34 +261,52 @@ struct DspLle::Impl final {
 
     // Interrupts for the ARM are delivered on the emulation thread once the ARM has synced past
     // the slice that raised them.
+    // A pipe interrupt of the debug pipe drains the pipe instead, as the 3DS does.
     struct PendingInterrupt {
         u64 cycle;
-        std::function<void()> deliver;
+        Service::DSP::InterruptType type;
+        DspPipe pipe;
+
+        template <class Archive>
+        void serialize(Archive& ar, const unsigned int) {
+            ar & cycle;
+            ar & type;
+            ar & pipe;
+        }
     };
     std::mutex interrupt_mutex;
     std::deque<PendingInterrupt> pending_interrupts;
+    std::function<void(Service::DSP::InterruptType type, DspPipe pipe)> interrupt_handler;
 
-    void QueueInterrupt(std::function<void()> deliver) {
+    void QueueInterrupt(Service::DSP::InterruptType type, DspPipe pipe) {
         std::lock_guard lock(interrupt_mutex);
-        pending_interrupts.push_back({step_end, std::move(deliver)});
+        pending_interrupts.push_back({step_end, type, pipe});
     }
 
     void DeliverInterrupts() {
-        std::vector<std::function<void()>> interrupts;
+        std::vector<PendingInterrupt> interrupts;
         {
             std::lock_guard lock(interrupt_mutex);
             while (!pending_interrupts.empty() && pending_interrupts.front().cycle <= sync_cycles) {
-                interrupts.push_back(std::move(pending_interrupts.front().deliver));
+                interrupts.push_back(pending_interrupts.front());
                 pending_interrupts.pop_front();
             }
         }
-        for (auto& deliver : interrupts) {
-            deliver();
+        for (const auto& interrupt : interrupts) {
+            if (!loaded) {
+                continue;
+            }
+            if (interrupt.type == Service::DSP::InterruptType::Pipe &&
+                interrupt.pipe == DspPipe::Debug) {
+                ReadPipe(0, GetPipeReadableSize(0));
+            } else if (interrupt_handler) {
+                interrupt_handler(interrupt.type, interrupt.pipe);
+            }
         }
     }
 
     void SetSemaphore(u16 value) {
-        QueueHostWrite([this, value] { teakra.SetSemaphore(value); });
+        QueueHostWrite(HostWriteKind::Semaphore, 0, value);
     }
 
     void SendData(u8 index, u16 value) {
@@ -262,13 +314,7 @@ struct DspLle::Impl final {
             std::lock_guard lock(host_mutex);
             index_data_pending[index] = true;
         }
-        QueueHostWrite([this, index, value] {
-            {
-                std::lock_guard lock(host_mutex);
-                index_data_pending[index] = false;
-            }
-            teakra.SendData(index, value);
-        });
+        QueueHostWrite(HostWriteKind::Data, index, value);
     }
 
     bool SendDataIsEmpty(u8 index) {
@@ -282,19 +328,19 @@ struct DspLle::Impl final {
         while (true) {
             const u64 now = dsp_cycles;
             u64 next_arrival = std::numeric_limits<u64>::max();
-            std::vector<std::function<void()>> ready;
+            std::vector<HostWrite> ready;
             {
                 std::lock_guard lock(host_mutex);
                 while (!host_writes.empty() && host_writes.front().arrival_cycle <= now) {
-                    ready.push_back(std::move(host_writes.front().apply));
+                    ready.push_back(host_writes.front());
                     host_writes.pop_front();
                 }
                 if (!host_writes.empty()) {
                     next_arrival = host_writes.front().arrival_cycle;
                 }
             }
-            for (auto& apply : ready) {
-                apply();
+            for (const auto& write : ready) {
+                ApplyHostWrite(write);
             }
             if (now >= end) {
                 break;
@@ -309,9 +355,11 @@ struct DspLle::Impl final {
         }
     }
 
-    void TeakraThread() {
+    void TeakraThread(bool slice_done) {
         while (true) {
-            RunTeakra(TeakraSlice);
+            if (!std::exchange(slice_done, false)) {
+                RunTeakra(TeakraSlice);
+            }
             teakra_slice_barrier.Sync();
             if (stop_signal) {
                 if (stop_generation == teakra_slice_barrier.Generation())
@@ -332,6 +380,11 @@ struct DspLle::Impl final {
 
     void RunTeakraSlice() {
         if (multithread) {
+            if (!teakra_thread.joinable()) {
+                // Stopping the thread finishes the slice it runs, which is then not run again.
+                const bool slice_done = dsp_cycles > sync_cycles;
+                teakra_thread = std::thread(&Impl::TeakraThread, this, slice_done);
+            }
             teakra_slice_barrier.Sync();
             sync_cycles += TeakraSlice;
         } else {
@@ -495,10 +548,6 @@ struct DspLle::Impl final {
 
         core_timing.ScheduleEvent(TeakraSlice, teakra_slice_event, 0);
 
-        if (multithread) {
-            teakra_thread = std::thread(&Impl::TeakraThread, this);
-        }
-
         // Wait for initialization
         if (dsp.recv_data_on_start) {
             for (u8 i = 0; i < 3; ++i) {
@@ -532,6 +581,43 @@ struct DspLle::Impl final {
         }
         u8* base = teakra.GetDspMemory() + (is_program ? 0 : DspDataOffset);
         std::memcpy(base + address * 2, special_segment.data(), size);
+    }
+
+    template <class Archive>
+    void serialize(Archive& ar) {
+        // The thread is started again with the next slice.
+        StopTeakraThread();
+        bool is_loaded = loaded;
+        u64 cycles = dsp_cycles;
+        u64 end = step_end;
+        std::vector<u8> teakra_state;
+        if (Archive::is_saving::value) {
+            teakra_state = teakra.SaveState();
+        }
+        ar & is_loaded;
+        ar & pipe_base_waddr;
+        ar & semaphore_signaled;
+        ar & data_signaled;
+        ar & host_writes;
+        ar & index_data_pending;
+        ar & last_arrival;
+        ar & cycles;
+        ar & end;
+        ar & sync_cycles;
+        ar & sync_ticks;
+        ar & pending_interrupts;
+        ar & teakra_state;
+        if (Archive::is_loading::value) {
+            if (!teakra.LoadState(teakra_state)) {
+                throw std::runtime_error("Invalid DSP state");
+            }
+            loaded = is_loaded;
+            dsp_cycles = cycles;
+            step_end = end;
+            if (!multithread) {
+                sync_cycles = dsp_cycles;
+            }
+        }
     }
 
     void UnloadComponent() {
@@ -609,12 +695,9 @@ void DspLle::PipeWrite(DspPipe pipe_number, std::span<const u8> buffer) {
 
 void DspLle::SetInterruptHandler(
     std::function<void(Service::DSP::InterruptType type, DspPipe pipe)> handler) {
-    auto Signal = [this, handler](Service::DSP::InterruptType type, DspPipe pipe) {
-        impl->QueueInterrupt([this, handler, type, pipe] {
-            if (impl->loaded) {
-                handler(type, pipe);
-            }
-        });
+    impl->interrupt_handler = std::move(handler);
+    auto Signal = [this](Service::DSP::InterruptType type, DspPipe pipe) {
+        impl->QueueInterrupt(type, pipe);
     };
 
     impl->teakra.SetRecvDataHandler(0, [this, Signal]() {
@@ -654,11 +737,7 @@ void DspLle::SetInterruptHandler(
                 return;
             if (pipe == 0) {
                 // pipe 0 is for debug. 3DS automatically drains this pipe and discards the data
-                impl->QueueInterrupt([this] {
-                    if (impl->loaded) {
-                        impl->ReadPipe(0, impl->GetPipeReadableSize(0));
-                    }
-                });
+                impl->QueueInterrupt(Service::DSP::InterruptType::Pipe, DspPipe::Debug);
             } else {
                 Signal(Service::DSP::InterruptType::Pipe, static_cast<DspPipe>(pipe));
             }
@@ -682,6 +761,13 @@ void DspLle::LoadComponent(std::span<const u8> buffer) {
 void DspLle::UnloadComponent() {
     impl->UnloadComponent();
 }
+
+template <class Archive>
+void DspLle::serialize(Archive& ar, const unsigned int) {
+    ar& boost::serialization::base_object<DspInterface>(*this);
+    impl->serialize(ar);
+}
+SERIALIZE_IMPL(DspLle)
 
 DspLle::DspLle(Core::System& system, bool multithread, bool use_jit)
     : DspLle(system, system.Memory(), system.CoreTiming(), multithread, use_jit) {}
