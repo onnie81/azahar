@@ -426,6 +426,9 @@ public:
 
     bool LoadStateBuffer(std::vector<u8> buffer);
 
+    /// Whether the running emulation can be saved to and loaded from a save state
+    bool SupportsSaveStates() const;
+
     /// Applies any changes to settings to this core instance.
     void ApplySettings();
 
