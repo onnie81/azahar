@@ -1557,6 +1557,12 @@ void Surface::MakeStorage() {
                    handle.height);
         retired.push_back(std::move(old));
     }
+    // The framebuffer of the multisampled image resolves into the image replaced above
+    if (Handle& msaa = handles[Type::MultiSampled]; msaa.framebuffer) {
+        Handle old{instance};
+        old.framebuffer = std::exchange(msaa.framebuffer, VK_NULL_HANDLE);
+        retired.push_back(std::move(old));
+    }
     storage_format = true;
     runtime.storage_surfaces.insert(StorageKey());
 }
