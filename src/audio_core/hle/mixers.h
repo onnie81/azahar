@@ -30,6 +30,12 @@ public:
         return current_frame;
     }
 
+    /**
+     * Writes the configuration of the mixers, with its dirty flags. What the mixers do not keep,
+     * the work buffers of the delay effects, comes from the configuration given or other.
+     */
+    void WriteConfig(DspConfiguration& config, const DspConfiguration& other) const;
+
 private:
     StereoFrame16 current_frame = {};
     StereoFrame16 backup_frame = {}; // TODO(PabloMK7): Check if we actually need this

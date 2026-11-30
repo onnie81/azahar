@@ -112,4 +112,29 @@ std::array<s16, 2> SourceFilters::BiquadFilter::ProcessSample(const std::array<s
     return y0;
 }
 
+void SourceFilters::WriteConfig(SourceConfiguration::Configuration& config) const {
+    config.simple_filter_enabled.Assign(simple_filter_enabled);
+    config.biquad_filter_enabled.Assign(biquad_filter_enabled);
+    simple_filter.Write(config.simple_filter);
+    biquad_filter.Write(config.biquad_filter);
+    config.filters_enabled_dirty.Assign(1);
+    config.simple_filter_dirty.Assign(1);
+    config.biquad_filter_dirty.Assign(1);
+}
+
+void SourceFilters::SimpleFilter::Write(
+    SourceConfiguration::Configuration::SimpleFilter& config) const {
+    config.a1 = static_cast<s16>(a1);
+    config.b0 = static_cast<s16>(b0);
+}
+
+void SourceFilters::BiquadFilter::Write(
+    SourceConfiguration::Configuration::BiquadFilter& config) const {
+    config.a1 = static_cast<s16>(a1);
+    config.a2 = static_cast<s16>(a2);
+    config.b0 = static_cast<s16>(b0);
+    config.b1 = static_cast<s16>(b1);
+    config.b2 = static_cast<s16>(b2);
+}
+
 } // namespace AudioCore::HLE

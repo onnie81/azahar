@@ -2,6 +2,9 @@
 // Licensed under GPLv3 or any later version
 // Refer to the LICENSE.txt file included.
 
+#include <cstring>
+#include <optional>
+#include <span>
 #include <stdexcept>
 #include <utility>
 #include <boost/serialization/array.hpp>
@@ -44,6 +47,7 @@
 #include "core/hle/service/apt/applet_manager.h"
 #include "core/hle/service/apt/apt.h"
 #include "core/hle/service/cam/cam.h"
+#include "core/hle/service/dsp/dsp_dsp.h"
 #include "core/hle/service/fs/archive.h"
 #include "core/hle/service/gsp/gsp.h"
 #include "core/hle/service/gsp/gsp_gpu.h"
@@ -579,9 +583,161 @@ void System::CreateDspCore(bool lle) {
     } else {
         dsp_core = std::make_unique<AudioCore::DspHle>(*this);
     }
+    SetUpDspOutput();
+}
+
+void System::SetUpDspOutput() {
     dsp_core->SetSink(Settings::values.output_type.GetValue(),
                       Settings::values.output_device.GetValue());
     dsp_core->EnableStretching(Settings::values.enable_audio_stretching.GetValue());
+}
+
+namespace {
+
+/// Moves the pointers into the structures the application shares with the DSP, wherever the
+/// application may keep them: the memory it can write and the registers of its threads.
+void RelocateDspPointers(System& system,
+                         std::span<const AudioCore::DspLle::Relocation> relocations) {
+    // Applications reach the DSP data memory here, the second region 0x10000 words after the first
+    constexpr VAddr DataStart = Memory::DSP_RAM_VADDR + 0x40000;
+    constexpr u32 RegionStride = 0x20000;
+    struct Range {
+        VAddr begin;
+        VAddr end;
+        u32 element;
+        s32 offset;
+    };
+    std::vector<Range> ranges;
+    for (u32 region = 0; region < 2; ++region) {
+        for (const auto& r : relocations) {
+            if (r.from != r.to) {
+                const VAddr begin = DataStart + region * RegionStride + r.from * 2;
+                ranges.push_back({begin, begin + r.size * 2u, r.element * 2u, (r.to - r.from) * 2});
+            }
+        }
+    }
+    if (ranges.empty()) {
+        return;
+    }
+    // Only pointers to a structure or to one of its elements, other values in that range are not
+    // pointers.
+    const auto relocate = [&ranges](u32& value) {
+        for (const auto& range : ranges) {
+            if (value >= range.begin && value < range.end &&
+                (value - range.begin) % range.element == 0) {
+                value += range.offset;
+                return true;
+            }
+        }
+        return false;
+    };
+
+    auto& memory = system.Memory();
+    auto& kernel = system.Kernel();
+    u8* const fcram = memory.GetFCRAMPointer(0);
+    std::vector<bool> writable(Memory::FCRAM_N3DS_SIZE / Memory::CITRA_PAGE_SIZE);
+    for (const auto& process : kernel.GetProcessList()) {
+        for (const auto& [base, vma] : process->vm_manager.vma_map) {
+            if (vma.type != Kernel::VMAType::BackingMemory || !vma.backing_memory ||
+                (static_cast<u8>(vma.permissions) &
+                 static_cast<u8>(Kernel::VMAPermission::Write)) == 0) {
+                continue;
+            }
+            const u8* pointer = vma.backing_memory.GetPtr();
+            if (pointer < fcram || pointer >= fcram + Memory::FCRAM_N3DS_SIZE) {
+                continue;
+            }
+            const std::size_t first =
+                static_cast<std::size_t>(pointer - fcram) / Memory::CITRA_PAGE_SIZE;
+            const std::size_t last = std::min(
+                first + (vma.size + Memory::CITRA_PAGE_SIZE - 1) / Memory::CITRA_PAGE_SIZE,
+                writable.size());
+            std::fill(writable.begin() + first, writable.begin() + last, true);
+        }
+    }
+    std::size_t count = 0;
+    for (std::size_t page = 0; page < writable.size(); ++page) {
+        if (!writable[page]) {
+            continue;
+        }
+        u8* const data = fcram + page * Memory::CITRA_PAGE_SIZE;
+        for (u32 offset = 0; offset < Memory::CITRA_PAGE_SIZE; offset += sizeof(u32)) {
+            u32 value;
+            std::memcpy(&value, data + offset, sizeof(u32));
+            if (relocate(value)) {
+                std::memcpy(data + offset, &value, sizeof(u32));
+                ++count;
+            }
+        }
+    }
+    for (u32 core = 0; core < system.GetNumCores(); ++core) {
+        auto& cpu = system.GetCore(core);
+        const auto& threads = kernel.GetThreadManager(core);
+        for (const auto& thread : threads.GetThreadList()) {
+            const bool running = thread.get() == threads.GetCurrentThread();
+            for (int i = 0; i < 13; ++i) {
+                if (relocate(thread->context.cpu_registers[i])) {
+                    ++count;
+                }
+                if (running) {
+                    u32 value = cpu.GetReg(i);
+                    if (relocate(value)) {
+                        cpu.SetReg(i, value);
+                        ++count;
+                    }
+                }
+            }
+        }
+    }
+    LOG_INFO(Core, "Moved {} pointers to the DSP structures", count);
+}
+
+} // namespace
+
+void System::HandOverDspToLle(std::unique_ptr<AudioCore::DspHle> hle) {
+    auto& lle = static_cast<AudioCore::DspLle&>(*dsp_core);
+    const auto dsp = service_manager->GetService<Service::DSP::DSP_DSP>("dsp::DSP");
+    const auto state = hle->GetDspState();
+    std::optional<std::vector<AudioCore::DspLle::Relocation>> relocations;
+    if (state == AudioCore::DspState::Off) {
+        // The application starts the DSP itself
+        relocations.emplace();
+    } else if (state == AudioCore::DspState::On && dsp) {
+        std::vector<u8> component = hle->GetLoadedComponent();
+        if (component.empty()) {
+            // States saved before HLE kept the component
+            component = Service::DSP::FindComponent(
+                {memory->GetFCRAMPointer(0), Memory::FCRAM_N3DS_SIZE});
+        }
+        if (!component.empty()) {
+            hle->PrepareHandOver();
+            relocations =
+                lle.TakeOverFromHle(component, dsp->HasPipeEvent(AudioCore::DspPipe::Binary),
+                                    dsp->GetPresetSemaphore());
+        }
+    }
+
+    if (!relocations) {
+        LOG_WARNING(Core, "Could not start LLE audio for this save state, using HLE");
+        dsp_core = std::move(hle);
+        timing->RemoveEvent(
+            timing->RegisterEvent(AudioCore::DspLle::SliceEventName, [](std::uintptr_t, int) {}));
+        SetUpDspOutput();
+        if (dsp) {
+            dsp->ConnectDsp();
+        }
+        return;
+    }
+
+    hle.reset();
+    timing->RemoveEvent(
+        timing->RegisterEvent(AudioCore::DspHle::TickEventName, [](std::uintptr_t, int) {}));
+    if (state == AudioCore::DspState::On) {
+        RelocateDspPointers(*this, *relocations);
+        // The application's last signal after an audio frame went to HLE
+        dsp_core->SetSemaphore(dsp->GetPresetSemaphore());
+        LOG_INFO(Core, "Moved the DSP from HLE to LLE");
+    }
 }
 
 void System::Reschedule() {
@@ -994,6 +1150,8 @@ void System::serialize(Archive& ar, const unsigned int file_version) {
     }
     ar & mem_mode;
 
+    // HLE states load with LLE selected, the DSP is moved to LLE once all is loaded. LLE states
+    // run on LLE until the next boot.
     bool dsp_lle = dynamic_cast<AudioCore::DspLle*>(dsp_core.get()) != nullptr;
     if (file_version >= 2) {
         ar & dsp_lle;
@@ -1009,14 +1167,11 @@ void System::serialize(Archive& ar, const unsigned int file_version) {
         [[maybe_unused]] const System::ResultStatus result =
             Init(*m_emu_window, m_secondary_window, mem_mode, num_cores);
 
-        // A state runs on the DSP emulation it was saved with, until the next boot.
-        if (dsp_lle != (dynamic_cast<AudioCore::DspLle*>(dsp_core.get()) != nullptr)) {
-            LOG_INFO(Core, "Using {} audio emulation for this save state", dsp_lle ? "LLE" : "HLE");
+        if (dsp_lle && dynamic_cast<AudioCore::DspLle*>(dsp_core.get()) == nullptr) {
+            LOG_INFO(Core, "Using LLE audio emulation for this save state");
             dsp_core.reset();
-            timing->RegisterEvent(
-                dsp_lle ? AudioCore::DspHle::TickEventName : AudioCore::DspLle::SliceEventName,
-                [](std::uintptr_t, int) {});
-            CreateDspCore(dsp_lle);
+            timing->RegisterEvent(AudioCore::DspHle::TickEventName, [](std::uintptr_t, int) {});
+            CreateDspCore(true);
         }
     }
 
@@ -1032,10 +1187,14 @@ void System::serialize(Archive& ar, const unsigned int file_version) {
 
     // NOTE: DSP doesn't like being destroyed and recreated. So instead we do an inline
     // serialization.
+    std::unique_ptr<AudioCore::DspHle> hle_to_hand_over;
     if (auto dsp_hle = dynamic_cast<AudioCore::DspHle*>(dsp_core.get())) {
         ar&* dsp_hle;
-    } else {
+    } else if (dsp_lle) {
         ar&* static_cast<AudioCore::DspLle*>(dsp_core.get());
+    } else {
+        hle_to_hand_over = std::make_unique<AudioCore::DspHle>(*this, *memory, *timing);
+        ar&* hle_to_hand_over;
     }
 
     ar&* memory.get();
@@ -1048,6 +1207,9 @@ void System::serialize(Archive& ar, const unsigned int file_version) {
         u32 cheats_pid;
         ar & cheats_pid;
         timing->UnlockEventQueue();
+        if (hle_to_hand_over) {
+            HandOverDspToLle(std::move(hle_to_hand_over));
+        }
         cheat_engine.Connect(cheats_pid);
 
         if (Settings::values.custom_textures) {
