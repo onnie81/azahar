@@ -42,6 +42,23 @@ DspStatus Mixers::Tick(DspConfiguration& config, const IntermediateMixSamples& r
     return GetCurrentStatus();
 }
 
+void Mixers::TakeOver(const DspConfiguration& configuration) {
+    using D = DspConfiguration;
+    Reset();
+    D config = configuration;
+    config.dirty_raw =
+        decltype(D::master_volume_dirty)::mask | decltype(D::aux_return_volume_0_dirty)::mask |
+        decltype(D::aux_return_volume_1_dirty)::mask | decltype(D::output_format_dirty)::mask |
+        decltype(D::aux_bus_enable_0_dirty)::mask | decltype(D::aux_bus_enable_1_dirty)::mask |
+        decltype(D::delay_effect_0_dirty)::mask | decltype(D::delay_effect_1_dirty)::mask;
+    for (auto& delay : config.delay_effect) {
+        delay.dirty_raw = decltype(D::DelayEffect::enable_dirty)::mask |
+                          decltype(D::DelayEffect::work_buffer_address_dirty)::mask |
+                          decltype(D::DelayEffect::other_dirty)::mask;
+    }
+    ParseConfig(config);
+}
+
 void Mixers::ParseConfig(DspConfiguration& config) {
     if (!config.dirty_raw) {
         return;
