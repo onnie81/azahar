@@ -110,12 +110,17 @@ std::condition_variable running_cv;
 constexpr u32 AutoSaveStateFirstSlot = 90;
 constexpr u32 AutoSaveStateSlots = 10;
 
-// A save the frontend asked for, made by the emulation thread between frames, also while paused
-std::mutex requested_save_mutex;
-std::condition_variable requested_save_cv;
-std::optional<u32> requested_save_slot;
-std::chrono::steady_clock::time_point requested_save_time;
-bool requested_save_ok = false;
+// A save or load the frontend asked for, made by the emulation thread between frames, also while
+// paused
+struct StateRequest {
+    u32 slot;
+    bool load;
+    std::chrono::steady_clock::time_point time;
+};
+std::mutex requested_state_mutex;
+std::condition_variable requested_state_cv;
+std::optional<StateRequest> requested_state;
+bool requested_state_ok = false;
 
 std::atomic<bool> restart_requested{false};
 
@@ -174,47 +179,68 @@ static bool HandleCoreError(Core::System::ResultStatus result, const std::string
                                         env->NewStringUTF(details.c_str())) != JNI_FALSE;
 }
 
-static bool IsSaveRequested() {
-    std::scoped_lock lock{requested_save_mutex};
-    return requested_save_slot.has_value();
+static bool IsStateRequested() {
+    std::scoped_lock lock{requested_state_mutex};
+    return requested_state.has_value();
 }
 
-static void FinishRequestedSave(bool ok) {
+static void FinishStateRequest(bool ok) {
     {
-        std::scoped_lock lock{requested_save_mutex};
-        requested_save_slot.reset();
-        requested_save_ok = ok;
+        std::scoped_lock lock{requested_state_mutex};
+        requested_state.reset();
+        requested_state_ok = ok;
     }
-    requested_save_cv.notify_all();
+    requested_state_cv.notify_all();
 }
 
-static void SaveRequestedState(Core::System& system) {
-    u32 slot{};
-    std::chrono::steady_clock::time_point time;
+static void RunStateRequest(Core::System& system) {
+    StateRequest request;
     {
-        std::scoped_lock lock{requested_save_mutex};
-        if (!requested_save_slot) {
+        std::scoped_lock lock{requested_state_mutex};
+        if (!requested_state) {
             return;
         }
-        slot = *requested_save_slot;
-        time = requested_save_time;
+        request = *requested_state;
     }
+    const char* what = request.load ? "load from" : "save to";
     if (system.Kernel().AreAsyncOperationsPending()) {
-        if (std::chrono::steady_clock::now() - time > std::chrono::seconds(5)) {
-            LOG_ERROR(Frontend, "Could not save to slot {} with async operations pending", slot);
-            FinishRequestedSave(false);
+        if (std::chrono::steady_clock::now() - request.time > std::chrono::seconds(5)) {
+            LOG_ERROR(Frontend, "Could not {} slot {} with async operations pending", what,
+                      request.slot);
+            FinishStateRequest(false);
         } else if (pause_emulation) {
             system.RunLoop();
         }
         return;
     }
     try {
-        system.SaveState(slot);
-        FinishRequestedSave(true);
+        if (request.load) {
+            system.LoadState(request.slot);
+        } else {
+            system.SaveState(request.slot);
+        }
+        FinishStateRequest(true);
     } catch (const std::exception& e) {
-        LOG_ERROR(Frontend, "Could not save to slot {}: {}", slot, e.what());
-        FinishRequestedSave(false);
+        LOG_ERROR(Frontend, "Could not {} slot {}: {}", what, request.slot, e.what());
+        FinishStateRequest(false);
     }
+}
+
+static jboolean RequestState(u32 slot, bool load) {
+    if (stop_run || !Core::System::GetInstance().IsPoweredOn()) {
+        return false;
+    }
+    {
+        std::scoped_lock lock{requested_state_mutex};
+        if (requested_state) {
+            return false;
+        }
+        requested_state = StateRequest{slot, load, std::chrono::steady_clock::now()};
+        requested_state_ok = false;
+    }
+    std::scoped_lock lock{paused_mutex};
+    running_cv.notify_all();
+    return true;
 }
 
 static void LoadDiskCacheProgress(VideoCore::LoadCallbackStage stage, int progress, int max,
@@ -437,7 +463,7 @@ static Core::System::ResultStatus RunCitra(const std::string& filepath) {
     stop_run = false;
     pause_emulation = false;
     restart_requested = false;
-    FinishRequestedSave(false);
+    FinishStateRequest(false);
 
     LoadDiskCacheProgress(VideoCore::LoadCallbackStage::Prepare, 0, 0, "");
 
@@ -468,7 +494,7 @@ static Core::System::ResultStatus RunCitra(const std::string& filepath) {
             LoadDiskCacheProgress(VideoCore::LoadCallbackStage::Complete, 0, 0, "");
             continue;
         }
-        SaveRequestedState(system);
+        RunStateRequest(system);
         if (!pause_emulation) {
             const auto result = system.RunLoop();
             if (result == Core::System::ResultStatus::Success) {
@@ -498,7 +524,7 @@ static Core::System::ResultStatus RunCitra(const std::string& filepath) {
 
             std::unique_lock pause_lock{paused_mutex};
             running_cv.wait(pause_lock, [] {
-                return !pause_emulation || stop_run || restart_requested || IsSaveRequested();
+                return !pause_emulation || stop_run || restart_requested || IsStateRequested();
             });
             window->PollEvents();
         }
@@ -1333,30 +1359,25 @@ void Java_org_citra_citra_1emu_NativeLibrary_loadState([[maybe_unused]] JNIEnv* 
 jboolean Java_org_citra_citra_1emu_NativeLibrary_saveStateNow([[maybe_unused]] JNIEnv* env,
                                                               [[maybe_unused]] jobject obj,
                                                               jint slot) {
-    if (stop_run || !Core::System::GetInstance().IsPoweredOn()) {
-        return false;
-    }
-    {
-        std::scoped_lock lock{requested_save_mutex};
-        if (requested_save_slot) {
-            return false;
-        }
-        requested_save_slot = static_cast<u32>(slot);
-        requested_save_time = std::chrono::steady_clock::now();
-        requested_save_ok = false;
-    }
-    std::scoped_lock lock{paused_mutex};
-    running_cv.notify_all();
-    return true;
+    return RequestState(static_cast<u32>(slot), false);
 }
 
-jboolean Java_org_citra_citra_1emu_NativeLibrary_awaitSaveState([[maybe_unused]] JNIEnv* env,
-                                                                [[maybe_unused]] jobject obj,
-                                                                jlong timeout_ms) {
-    std::unique_lock lock{requested_save_mutex};
-    const bool done = requested_save_cv.wait_for(lock, std::chrono::milliseconds(timeout_ms),
-                                                 [] { return !requested_save_slot.has_value(); });
-    return done && requested_save_ok;
+jboolean Java_org_citra_citra_1emu_NativeLibrary_loadStateNow([[maybe_unused]] JNIEnv* env,
+                                                              [[maybe_unused]] jobject obj,
+                                                              jint slot) {
+    return RequestState(static_cast<u32>(slot), true);
+}
+
+jint Java_org_citra_citra_1emu_NativeLibrary_awaitStateRequest([[maybe_unused]] JNIEnv* env,
+                                                               [[maybe_unused]] jobject obj,
+                                                               jlong timeout_ms) {
+    std::unique_lock lock{requested_state_mutex};
+    const bool done = requested_state_cv.wait_for(lock, std::chrono::milliseconds(timeout_ms),
+                                                  [] { return !requested_state.has_value(); });
+    if (!done) {
+        return -1;
+    }
+    return requested_state_ok ? 1 : 0;
 }
 
 void Java_org_citra_citra_1emu_NativeLibrary_deleteState([[maybe_unused]] JNIEnv* env,

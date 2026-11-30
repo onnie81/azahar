@@ -63,7 +63,9 @@ import java.io.File
 import java.util.Calendar
 import java.util.Date
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -616,7 +618,7 @@ class EmulationFragment :
             return
         }
         lifecycleScope.launch {
-            withContext(Dispatchers.IO) { NativeLibrary.awaitSaveState(AUTO_SAVE_EXIT_WAIT_MS) }
+            withContext(Dispatchers.IO) { NativeLibrary.awaitStateRequest(AUTO_SAVE_EXIT_WAIT_MS) }
             EmulationLifecycleUtil.closeGame()
         }
     }
@@ -636,21 +638,46 @@ class EmulationFragment :
             if (!emulationViewModel.emulationStarted.value) {
                 return@launch
             }
-            NativeLibrary.loadState(newest.slot)
-            showResumed(newest.time)
+            val resumed = withContext(Dispatchers.IO) { loadNow(newest.slot) }
+            if (_binding == null) {
+                return@launch
+            }
+            showResumed(newest.time, resumed)
         }
     }
 
-    private fun showResumed(time: Date?) {
-        val message = getString(R.string.auto_save_state_resumed, stateTimeText(time))
+    /// A state that does not load leaves the game running from where it was
+    private suspend fun loadNow(slot: Int): Boolean {
+        if (!NativeLibrary.loadStateNow(slot)) {
+            NativeLibrary.awaitStateRequest(AUTO_SAVE_EXIT_WAIT_MS)
+            if (!NativeLibrary.loadStateNow(slot)) {
+                return false
+            }
+        }
+        while (true) {
+            currentCoroutineContext().ensureActive()
+            val result = NativeLibrary.awaitStateRequest(AUTO_SAVE_LOAD_POLL_MS)
+            if (result >= 0) {
+                return result == 1
+            }
+        }
+    }
+
+    private fun showResumed(time: Date?, resumed: Boolean) {
+        val message = getString(
+            if (resumed) R.string.auto_save_state_resumed else R.string.auto_save_state_not_resumed,
+            stateTimeText(time)
+        )
         val bar = Snackbar.make(binding.coordinatorLayout, message, AUTO_SAVE_RESUMED_SHOW_MS)
             .setAnimationMode(BaseTransientBottomBar.ANIMATION_MODE_FADE)
-            .setAction(R.string.auto_save_state_start_over) {
+        if (resumed) {
+            bar.setAction(R.string.auto_save_state_start_over) {
                 emulationViewModel.setEmulationStarted(false)
                 ViewUtils.showView(binding.loadingIndicator)
                 autoSaveRunMs = 0
                 NativeLibrary.restartEmulation()
             }
+        }
         bar.view.foreground =
             ContextCompat.getDrawable(requireContext(), R.drawable.auto_save_bar_outline)
         val screens = NativeLibrary.getScreenRects()
@@ -2049,6 +2076,7 @@ class EmulationFragment :
         private const val AUTO_SAVE_TICK_MS = 1_000L
         private const val AUTO_SAVE_MIN_RUN_MS = 5_000L
         private const val AUTO_SAVE_EXIT_WAIT_MS = 10_000L
+        private const val AUTO_SAVE_LOAD_POLL_MS = 500L
         private const val AUTO_SAVE_RESUMED_SHOW_MS = 6_000
         private const val AUTO_SAVE_LAYOUT_POLL_MS = 250L
 
