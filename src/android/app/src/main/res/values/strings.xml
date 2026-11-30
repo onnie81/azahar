@@ -532,6 +532,7 @@
     <string name="auto_save_state_resume">Resume on Launch</string>
     <string name="auto_save_states_kept">Automatic States Kept</string>
     <string name="auto_save_state_resumed">Resumed %1$s</string>
+    <string name="auto_save_state_not_resumed">Could not resume %1$s</string>
     <string name="auto_save_state_time_today">%1$tT</string>
     <string name="auto_save_state_time">%1$tF %1$tT</string>
     <string name="auto_save_state_start_over">Start Over</string>
