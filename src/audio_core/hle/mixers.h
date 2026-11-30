@@ -36,6 +36,9 @@ public:
      */
     void WriteConfig(DspConfiguration& config, const DspConfiguration& other) const;
 
+    /// Goes on with the mixers set as the firmware has them
+    void TakeOver(const DspConfiguration& configuration);
+
 private:
     StereoFrame16 current_frame = {};
     StereoFrame16 backup_frame = {}; // TODO(PabloMK7): Check if we actually need this
