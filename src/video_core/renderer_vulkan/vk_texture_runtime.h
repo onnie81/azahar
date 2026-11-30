@@ -60,6 +60,7 @@ struct Handle {
           image(std::exchange(other.image, VK_NULL_HANDLE)),
           image_views(std::exchange(other.image_views, {})),
           framebuffer(std::exchange(other.framebuffer, VK_NULL_HANDLE)),
+          seed_framebuffer(std::exchange(other.seed_framebuffer, VK_NULL_HANDLE)),
           width(std::exchange(other.width, 0)), height(std::exchange(other.height, 0)),
           levels(std::exchange(other.levels, 0)), layers(std::exchange(other.layers, 0)) {}
 
@@ -73,6 +74,7 @@ struct Handle {
         image = std::exchange(other.image, VK_NULL_HANDLE);
         image_views = std::exchange(other.image_views, {});
         framebuffer = std::exchange(other.framebuffer, VK_NULL_HANDLE);
+        seed_framebuffer = std::exchange(other.seed_framebuffer, VK_NULL_HANDLE);
         width = std::exchange(other.width, 0);
         height = std::exchange(other.height, 0);
         levels = std::exchange(other.levels, 0);
@@ -98,6 +100,7 @@ struct Handle {
     vk::Image image{VK_NULL_HANDLE};
     std::array<vk::ImageView, ViewType::Max> image_views{};
     vk::Framebuffer framebuffer{VK_NULL_HANDLE};
+    vk::Framebuffer seed_framebuffer{VK_NULL_HANDLE};
     u32 width{};
     u32 height{};
     u32 levels{};
@@ -177,6 +180,11 @@ public:
     /// Generates mipmaps for all the available levels of the texture
     void GenerateMipmaps(Surface& surface);
 
+    /// Gives the multisampled image of surface what its single sampled image holds
+    void SeedMultisampled(Surface& surface) {
+        blit_helper.SeedMultisampled(surface);
+    }
+
     /// Returns true if the provided pixel format needs convertion
     bool NeedsConversion(const Surface& surface) const;
 
@@ -226,6 +234,9 @@ public:
 
     /// Returns a framebuffer handle for rendering to this surface
     vk::Framebuffer Framebuffer(Type type = Type::Current) noexcept;
+
+    /// Returns the framebuffer of the multisampled image alone, for render_pass
+    vk::Framebuffer SeedFramebuffer(vk::RenderPass render_pass) noexcept;
 
     /// Returns width of the surface
     u32 GetWidth() const noexcept {
@@ -318,6 +329,8 @@ public:
     vk::UniqueImageView storage_view;
     bool is_framebuffer{};
     bool is_storage{};
+    /// The single sampled image holds data that the multisampled image does not
+    bool msaa_stale{};
     /// Whether the images can have the storage view
     bool storage_format{};
     /// The images that MakeStorage replaced, kept for the commands that still use them

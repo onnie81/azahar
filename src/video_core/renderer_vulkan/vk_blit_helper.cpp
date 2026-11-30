@@ -19,6 +19,10 @@
 #include "video_core/host_shaders/vulkan_blit_depth_stencil_frag.h"
 #include "video_core/host_shaders/vulkan_depth_to_buffer_comp.h"
 #include "video_core/host_shaders/vulkan_relayout_comp.h"
+#include "video_core/host_shaders/vulkan_seed_color_frag.h"
+#include "video_core/host_shaders/vulkan_seed_depth_frag.h"
+#include "video_core/host_shaders/vulkan_seed_depth_stencil_frag.h"
+#include "video_core/host_shaders/vulkan_seed_stencil_bit_frag.h"
 
 // Texture filtering shader includes
 #include "video_core/host_shaders/texture_filtering/bicubic_frag.h"
@@ -342,6 +346,17 @@ BlitHelper::~BlitHelper() {
         device.destroyPipeline(pipeline);
     }
     filter_pipeline_cache.clear();
+    for (const auto& [_, pipeline] : seed_pipelines) {
+        device.destroyPipeline(pipeline);
+    }
+    for (const auto& [_, render_pass] : seed_renderpasses) {
+        device.destroyRenderPass(render_pass);
+    }
+    for (const vk::ShaderModule module : seed_frags) {
+        if (module) {
+            device.destroyShaderModule(module);
+        }
+    }
     device.destroyPipelineLayout(compute_pipeline_layout);
     device.destroyPipelineLayout(compute_buffer_pipeline_layout);
     device.destroyPipelineLayout(two_textures_pipeline_layout);
@@ -459,6 +474,12 @@ bool BlitHelper::ConvertDS24S8ToRGBA8(Surface& source, Surface& dest,
         return false;
     }
     const auto pipeline = multisample ? d24s8_to_rgba8_ms_pipeline : d24s8_to_rgba8_pipeline;
+    if (multisample && source.msaa_stale) {
+        SeedMultisampled(source);
+    }
+    if (multisample && dest.msaa_stale) {
+        SeedMultisampled(dest);
+    }
 
     const auto descriptor_set = compute_provider.Commit();
     update_queue.AddImageSampler(descriptor_set, 0, 0, source.ImageView(ViewType::Depth, src_type),
@@ -572,8 +593,229 @@ bool BlitHelper::ConvertDS24S8ToRGBA8(Surface& source, Surface& dest,
     if (multisample) {
         // Resolve the destination image if needed
         ResolveTexture(dest);
+        dest.msaa_stale = false;
     }
     return true;
+}
+
+vk::RenderPass BlitHelper::SeedRenderPass(vk::Format format, u32 samples, bool color,
+                                          bool clear_stencil) {
+    const u64 key = (static_cast<u64>(format) << 16) | (samples << 2) | (color ? 2 : 0) |
+                    (clear_stencil ? 1 : 0);
+    if (const auto it = seed_renderpasses.find(key); it != seed_renderpasses.end()) {
+        return it->second;
+    }
+    const vk::AttachmentDescription attachment = {
+        .format = format,
+        .samples = static_cast<vk::SampleCountFlagBits>(samples),
+        .loadOp = vk::AttachmentLoadOp::eDontCare,
+        .storeOp = vk::AttachmentStoreOp::eStore,
+        .stencilLoadOp =
+            clear_stencil ? vk::AttachmentLoadOp::eClear : vk::AttachmentLoadOp::eDontCare,
+        .stencilStoreOp = vk::AttachmentStoreOp::eStore,
+        .initialLayout = vk::ImageLayout::eGeneral,
+        .finalLayout = vk::ImageLayout::eGeneral,
+    };
+    const vk::AttachmentReference reference = {
+        .attachment = 0,
+        .layout = vk::ImageLayout::eGeneral,
+    };
+    const vk::SubpassDescription subpass = {
+        .pipelineBindPoint = vk::PipelineBindPoint::eGraphics,
+        .colorAttachmentCount = color ? 1u : 0u,
+        .pColorAttachments = color ? &reference : nullptr,
+        .pDepthStencilAttachment = color ? nullptr : &reference,
+    };
+    const vk::RenderPass render_pass = device.createRenderPass({
+        .attachmentCount = 1,
+        .pAttachments = &attachment,
+        .subpassCount = 1,
+        .pSubpasses = &subpass,
+    });
+    seed_renderpasses.emplace(key, render_pass);
+    return render_pass;
+}
+
+vk::Pipeline BlitHelper::SeedPipeline(SeedKind kind, vk::Format format, u32 samples,
+                                      vk::RenderPass render_pass) {
+    const u64 key = (static_cast<u64>(format) << 16) | (samples << 4) | static_cast<u32>(kind);
+    if (const auto it = seed_pipelines.find(key); it != seed_pipelines.end()) {
+        return it->second;
+    }
+    static constexpr std::array SEED_SOURCES = {
+        HostShaders::VULKAN_SEED_COLOR_FRAG,
+        HostShaders::VULKAN_SEED_DEPTH_FRAG,
+        HostShaders::VULKAN_SEED_DEPTH_STENCIL_FRAG,
+        HostShaders::VULKAN_SEED_STENCIL_BIT_FRAG,
+    };
+    vk::ShaderModule& frag = seed_frags[static_cast<u32>(kind)];
+    if (!frag) {
+        frag = Compile(SEED_SOURCES[static_cast<u32>(kind)], vk::ShaderStageFlagBits::eFragment,
+                       device);
+    }
+    const std::array stages = MakeStages(full_screen_vert, frag);
+
+    const vk::PipelineMultisampleStateCreateInfo multisample = {
+        .rasterizationSamples = static_cast<vk::SampleCountFlagBits>(samples),
+    };
+    const vk::StencilOpState stencil = {
+        .failOp = vk::StencilOp::eKeep,
+        .passOp = vk::StencilOp::eReplace,
+        .depthFailOp = vk::StencilOp::eReplace,
+        .compareOp = vk::CompareOp::eAlways,
+        .compareMask = 0xFF,
+        .writeMask = 0xFF,
+        .reference = 0xFF,
+    };
+    const bool writes_depth = kind == SeedKind::Depth || kind == SeedKind::DepthStencil;
+    const bool writes_stencil = kind == SeedKind::DepthStencil || kind == SeedKind::StencilBit;
+    const vk::PipelineDepthStencilStateCreateInfo depth_stencil = {
+        .depthTestEnable = writes_depth,
+        .depthWriteEnable = writes_depth,
+        .depthCompareOp = vk::CompareOp::eAlways,
+        .stencilTestEnable = writes_stencil,
+        .front = stencil,
+        .back = stencil,
+    };
+    const vk::PipelineColorBlendStateCreateInfo no_color = {
+        .attachmentCount = 0,
+    };
+    static constexpr std::array STENCIL_BIT_DYNAMIC_STATES = {
+        vk::DynamicState::eViewport,
+        vk::DynamicState::eScissor,
+        vk::DynamicState::eStencilWriteMask,
+    };
+    const vk::PipelineDynamicStateCreateInfo stencil_bit_dynamic = {
+        .dynamicStateCount = static_cast<u32>(STENCIL_BIT_DYNAMIC_STATES.size()),
+        .pDynamicStates = STENCIL_BIT_DYNAMIC_STATES.data(),
+    };
+    const bool color = kind == SeedKind::Color;
+    const vk::GraphicsPipelineCreateInfo info = {
+        .stageCount = static_cast<u32>(stages.size()),
+        .pStages = stages.data(),
+        .pVertexInputState = &PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
+        .pInputAssemblyState = &PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
+        .pViewportState = &PIPELINE_VIEWPORT_STATE_CREATE_INFO,
+        .pRasterizationState = &PIPELINE_RASTERIZATION_STATE_CREATE_INFO,
+        .pMultisampleState = &multisample,
+        .pDepthStencilState = &depth_stencil,
+        .pColorBlendState = color ? &PIPELINE_COLOR_BLEND_STATE_CREATE_INFO : &no_color,
+        .pDynamicState = kind == SeedKind::StencilBit ? &stencil_bit_dynamic
+                                                      : &PIPELINE_DYNAMIC_STATE_CREATE_INFO,
+        .layout = color ? single_texture_pipeline_layout : two_textures_pipeline_layout,
+        .renderPass = render_pass,
+    };
+    const auto result = device.createGraphicsPipeline({}, info);
+    ASSERT_MSG(result.result == vk::Result::eSuccess, "Seed pipeline creation failed");
+    seed_pipelines.emplace(key, result.value);
+    return result.value;
+}
+
+void BlitHelper::SeedMultisampled(Surface& surface) {
+    surface.msaa_stale = false;
+    const bool color = static_cast<bool>(surface.Aspect() & vk::ImageAspectFlagBits::eColor);
+    const bool stencil = static_cast<bool>(surface.Aspect() & vk::ImageAspectFlagBits::eStencil);
+    const bool export_stencil = stencil && instance.IsShaderStencilExportSupported();
+    const bool stencil_bits = stencil && !export_stencil;
+    const vk::Format format = surface.traits.native;
+    const u32 samples = surface.sample_count;
+
+    const vk::RenderPass render_pass = SeedRenderPass(format, samples, color, stencil_bits);
+    const vk::Framebuffer framebuffer = surface.SeedFramebuffer(render_pass);
+    const vk::Pipeline pipeline =
+        SeedPipeline(color ? SeedKind::Color
+                           : (export_stencil ? SeedKind::DepthStencil : SeedKind::Depth),
+                     format, samples, render_pass);
+    const vk::Pipeline bit_pipeline =
+        stencil_bits ? SeedPipeline(SeedKind::StencilBit, format, samples, render_pass)
+                     : vk::Pipeline{};
+    const vk::PipelineLayout layout =
+        color ? single_texture_pipeline_layout : two_textures_pipeline_layout;
+
+    vk::DescriptorSet descriptor_set;
+    if (color) {
+        descriptor_set = single_texture_provider.Commit();
+        update_queue.AddImageSampler(descriptor_set, 0, 0, surface.ImageView(ViewType::Sample),
+                                     nearest_sampler);
+    } else {
+        descriptor_set = two_textures_provider.Commit();
+        update_queue.AddImageSampler(descriptor_set, 0, 0,
+                                     stencil ? surface.DepthView()
+                                             : surface.ImageView(ViewType::Sample),
+                                     nearest_sampler);
+        if (stencil) {
+            update_queue.AddImageSampler(descriptor_set, 1, 0, surface.StencilView(),
+                                         nearest_sampler);
+        }
+    }
+
+    renderpass_cache.EndRendering();
+    scheduler.Record([render_pass, framebuffer, pipeline, bit_pipeline, layout, descriptor_set,
+                      width = surface.GetScaledWidth(),
+                      height = surface.GetScaledHeight()](vk::CommandBuffer cmdbuf) {
+        const vk::MemoryBarrier pre_barrier = {
+            .srcAccessMask = vk::AccessFlagBits::eMemoryWrite,
+            .dstAccessMask = vk::AccessFlagBits::eShaderRead |
+                             vk::AccessFlagBits::eColorAttachmentWrite |
+                             vk::AccessFlagBits::eDepthStencilAttachmentRead |
+                             vk::AccessFlagBits::eDepthStencilAttachmentWrite,
+        };
+        const vk::MemoryBarrier post_barrier = {
+            .srcAccessMask = vk::AccessFlagBits::eColorAttachmentWrite |
+                             vk::AccessFlagBits::eDepthStencilAttachmentWrite,
+            .dstAccessMask = vk::AccessFlagBits::eMemoryRead | vk::AccessFlagBits::eMemoryWrite,
+        };
+        const vk::PipelineStageFlags seed_stages = vk::PipelineStageFlagBits::eFragmentShader |
+                                                   vk::PipelineStageFlagBits::eEarlyFragmentTests |
+                                                   vk::PipelineStageFlagBits::eLateFragmentTests |
+                                                   vk::PipelineStageFlagBits::eColorAttachmentOutput;
+        cmdbuf.pipelineBarrier(vk::PipelineStageFlagBits::eAllCommands, seed_stages, {},
+                               pre_barrier, {}, {});
+
+        vk::ClearValue clear{};
+        clear.depthStencil = vk::ClearDepthStencilValue{.depth = 0.0f, .stencil = 0};
+        const vk::Rect2D area = {.offset = {0, 0}, .extent = {width, height}};
+        cmdbuf.beginRenderPass(
+            vk::RenderPassBeginInfo{
+                .renderPass = render_pass,
+                .framebuffer = framebuffer,
+                .renderArea = area,
+                .clearValueCount = bit_pipeline ? 1u : 0u,
+                .pClearValues = &clear,
+            },
+            vk::SubpassContents::eInline);
+        cmdbuf.setViewport(0, vk::Viewport{
+                                  .width = static_cast<float>(width),
+                                  .height = static_cast<float>(height),
+                                  .maxDepth = 1.0f,
+                              });
+        cmdbuf.setScissor(0, area);
+        cmdbuf.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, layout, 0, descriptor_set,
+                                  {});
+        PushConstants push_constants{.tex_scale = {1.0f, 1.0f}, .tex_offset = {0.0f, 0.0f}};
+        const auto push = [&] {
+            cmdbuf.pushConstants(layout,
+                                 vk::ShaderStageFlagBits::eVertex |
+                                     vk::ShaderStageFlagBits::eFragment,
+                                 0, sizeof(push_constants), &push_constants);
+        };
+        push();
+        cmdbuf.bindPipeline(vk::PipelineBindPoint::eGraphics, pipeline);
+        cmdbuf.draw(3, 1, 0, 0);
+        if (bit_pipeline) {
+            cmdbuf.bindPipeline(vk::PipelineBindPoint::eGraphics, bit_pipeline);
+            for (u32 bit = 0; bit < 8; bit++) {
+                push_constants.tex_scale[0] = static_cast<float>(bit);
+                push();
+                cmdbuf.setStencilWriteMask(vk::StencilFaceFlagBits::eFrontAndBack, 1u << bit);
+                cmdbuf.draw(3, 1, 0, 0);
+            }
+        }
+        cmdbuf.endRenderPass();
+        cmdbuf.pipelineBarrier(seed_stages, vk::PipelineStageFlagBits::eAllCommands, {},
+                               post_barrier, {}, {});
+    });
+    scheduler.MakeDirty(StateFlags::Pipeline | StateFlags::DescriptorSets);
 }
 
 void BlitHelper::Relayout(vk::Buffer source, vk::Buffer upload, vk::DeviceSize memory_offset,
