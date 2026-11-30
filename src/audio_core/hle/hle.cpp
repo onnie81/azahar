@@ -141,7 +141,7 @@ DspHle::Impl::Impl(DspHle& parent_, Memory::MemorySystem& memory, Core::Timing& 
 
     aac_decoder = std::make_unique<HLE::AACDecoder>(memory);
     tick_event =
-        core_timing.RegisterEvent("AudioCore::DspHle::tick_event", [this](u64, s64 cycles_late) {
+        core_timing.RegisterEvent(TickEventName, [this](u64, s64 cycles_late) {
             this->AudioTickCallback(cycles_late);
         });
     core_timing.ScheduleEvent(audio_frame_ticks, tick_event);

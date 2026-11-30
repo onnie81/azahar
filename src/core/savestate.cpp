@@ -12,7 +12,6 @@
 #include "common/scm_rev.h"
 #include "common/swap.h"
 #include "common/zstd_compression.h"
-#include "audio_core/hle/hle.h"
 #include "core/core.h"
 #include "core/loader/loader.h"
 #include "core/movie.h"
@@ -218,10 +217,6 @@ void System::LoadState(u32 slot) {
         throw std::runtime_error("Unable to load while connected to multiplayer");
     }
 
-    if (!SupportsSaveStates()) {
-        throw std::runtime_error("LLE audio not supported for save states");
-    }
-
     const u64 movie_id = movie.GetCurrentMovieID();
     const auto path = GetSaveStatePath(title_id, movie_id, slot);
 
@@ -260,10 +255,6 @@ void System::LoadState(u32 slot) {
 
     iarchive ia{sstream};
     ia&* this;
-}
-
-bool System::SupportsSaveStates() const {
-    return dynamic_cast<const AudioCore::DspHle*>(dsp_core.get()) != nullptr;
 }
 
 std::vector<u8> System::SaveStateBuffer() const {
@@ -319,10 +310,6 @@ bool System::LoadStateBuffer(std::vector<u8> buffer) {
 
     if (header.program_id != title_id) {
         LOG_ERROR(Core, "Save state isn't for the current game");
-        return false;
-    }
-    if (!SupportsSaveStates()) {
-        LOG_ERROR(Core, "LLE audio not supported for save states");
         return false;
     }
     const std::string revision = fmt::format("{:02x}", fmt::join(header.revision, ""));
