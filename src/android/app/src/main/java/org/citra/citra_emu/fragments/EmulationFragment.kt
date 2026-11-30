@@ -12,6 +12,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.SharedPreferences
 import android.content.res.Configuration
+import android.graphics.Rect
 import android.os.BatteryManager
 import android.os.Build
 import android.os.Bundle
@@ -21,8 +22,10 @@ import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.text.Editable
 import android.text.TextWatcher
+import android.view.ContextThemeWrapper
 import android.view.Gravity
 import android.view.LayoutInflater
+import android.view.Menu
 import android.view.MotionEvent
 import android.view.Surface
 import android.view.SurfaceHolder
@@ -34,10 +37,14 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.coordinatorlayout.widget.CoordinatorLayout
+import androidx.core.content.ContextCompat
 import androidx.core.content.res.ResourcesCompat
+import androidx.core.view.MenuCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.doOnLayout
 import androidx.core.view.get
+import androidx.core.view.updateLayoutParams
 import androidx.drawerlayout.widget.DrawerLayout
 import androidx.drawerlayout.widget.DrawerLayout.DrawerListener
 import androidx.fragment.app.Fragment
@@ -50,9 +57,16 @@ import androidx.navigation.fragment.navArgs
 import androidx.preference.PreferenceManager
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.slider.Slider
+import com.google.android.material.snackbar.BaseTransientBottomBar
+import com.google.android.material.snackbar.Snackbar
 import java.io.File
+import java.util.Calendar
+import java.util.Date
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.citra.citra_emu.CitraApplication
 import org.citra.citra_emu.EmulationNavigationDirections
 import org.citra.citra_emu.NativeLibrary
@@ -72,6 +86,7 @@ import org.citra.citra_emu.features.settings.model.IntSetting
 import org.citra.citra_emu.features.settings.ui.SettingsActivity
 import org.citra.citra_emu.features.settings.utils.SettingsFile
 import org.citra.citra_emu.model.Game
+import org.citra.citra_emu.utils.AutoSaveStates
 import org.citra.citra_emu.utils.DirectoryInitialization
 import org.citra.citra_emu.utils.DirectoryInitialization.DirectoryInitializationState
 import org.citra.citra_emu.utils.EmulationLifecycleUtil
@@ -91,6 +106,11 @@ class EmulationFragment :
 
     private lateinit var emulationState: EmulationState
     private var perfStatsUpdater: Runnable? = null
+
+    // Time the game ran since the last automatic save state
+    private var autoSaveRunMs = 0L
+    private var resumeChecked = false
+    private var resumedBar: Snackbar? = null
 
     private val emulationActivity: EmulationActivity
         get() = (requireActivity() as EmulationActivity)
@@ -226,6 +246,7 @@ class EmulationFragment :
             }
 
             override fun onDrawerOpened(drawerView: View) {
+                resumedBar?.dismiss()
                 binding.drawerLayout.setDrawerLockMode(DrawerLayout.LOCK_MODE_UNLOCKED)
                 binding.surfaceInputOverlay.isClickable = false
                 binding.surfaceInputOverlay.isFocusable = false
@@ -407,7 +428,7 @@ class EmulationFragment :
                         .setTitle(R.string.emulation_close_game)
                         .setMessage(R.string.emulation_close_game_message)
                         .setPositiveButton(android.R.string.ok) { _: DialogInterface?, _: Int ->
-                            EmulationLifecycleUtil.closeGame()
+                            closeGameAfterAutoSave()
                         }
                         .setNegativeButton(android.R.string.cancel) { _: DialogInterface?, _: Int ->
                             emulationState.unpause()
@@ -442,6 +463,14 @@ class EmulationFragment :
         binding.loadingTitle.text = game.title
 
         viewLifecycleOwner.lifecycleScope.apply {
+            launch {
+                repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                    while (true) {
+                        delay(AUTO_SAVE_TICK_MS)
+                        tickAutoSave()
+                    }
+                }
+            }
             launch {
                 repeatOnLifecycle(Lifecycle.State.CREATED) {
                     emulationViewModel.shaderProgress.collectLatest {
@@ -498,6 +527,7 @@ class EmulationFragment :
                             binding.drawerLayout.setDrawerLockMode(
                                 EmulationMenuSettings.drawerLockMode
                             )
+                            resumeFromAutoSave()
                         }
                     }
                 }
@@ -547,12 +577,185 @@ class EmulationFragment :
 
     override fun onPause() {
         if (NativeLibrary.isRunning()) {
+            if (!requireActivity().isChangingConfigurations && AutoSaveStates.saveOnLeave) {
+                autoSave(AUTO_SAVE_MIN_RUN_MS)
+            }
             emulationState.pause()
         }
         super.onPause()
     }
 
+    private fun tickAutoSave() {
+        if (!emulationViewModel.emulationStarted.value || !emulationState.isRunning ||
+            !NativeLibrary.isRunning()
+        ) {
+            return
+        }
+        autoSaveRunMs += AUTO_SAVE_TICK_MS
+        val interval = AutoSaveStates.intervalMinutes
+        if (interval > 0) {
+            autoSave(interval * 60_000L)
+        }
+    }
+
+    /// Saves when the game ran at least minRunMs since the last automatic save
+    private fun autoSave(minRunMs: Long): Boolean {
+        if (!emulationViewModel.emulationStarted.value || autoSaveRunMs < minRunMs) {
+            return false
+        }
+        if (!AutoSaveStates.save()) {
+            return false
+        }
+        autoSaveRunMs = 0
+        return true
+    }
+
+    private fun closeGameAfterAutoSave() {
+        if (!AutoSaveStates.saveOnLeave || !autoSave(AUTO_SAVE_MIN_RUN_MS)) {
+            EmulationLifecycleUtil.closeGame()
+            return
+        }
+        lifecycleScope.launch {
+            withContext(Dispatchers.IO) { NativeLibrary.awaitSaveState(AUTO_SAVE_EXIT_WAIT_MS) }
+            EmulationLifecycleUtil.closeGame()
+        }
+    }
+
+    private fun resumeFromAutoSave() {
+        if (resumeChecked) {
+            return
+        }
+        resumeChecked = true
+        if (emulationActivity.isActivityRecreated || !AutoSaveStates.resumeOnLaunch) {
+            return
+        }
+        lifecycleScope.launch {
+            val newest = withContext(Dispatchers.IO) {
+                AutoSaveStates.list(NativeLibrary.getSavestateInfo()).firstOrNull()
+            } ?: return@launch
+            if (!emulationViewModel.emulationStarted.value) {
+                return@launch
+            }
+            NativeLibrary.loadState(newest.slot)
+            showResumed(newest.time)
+        }
+    }
+
+    private fun showResumed(time: Date?) {
+        val message = getString(R.string.auto_save_state_resumed, stateTimeText(time))
+        val bar = Snackbar.make(binding.coordinatorLayout, message, AUTO_SAVE_RESUMED_SHOW_MS)
+            .setAnimationMode(BaseTransientBottomBar.ANIMATION_MODE_FADE)
+            .setAction(R.string.auto_save_state_start_over) {
+                emulationViewModel.setEmulationStarted(false)
+                ViewUtils.showView(binding.loadingIndicator)
+                autoSaveRunMs = 0
+                NativeLibrary.restartEmulation()
+            }
+        bar.view.foreground =
+            ContextCompat.getDrawable(requireContext(), R.drawable.auto_save_bar_outline)
+        val screens = NativeLibrary.getScreenRects()
+        val spot = findResumedBarSpot(bar.view, screens)
+        if (spot == null) {
+            Toast.makeText(requireContext(), message, Toast.LENGTH_LONG).show()
+            return
+        }
+        bar.view.updateLayoutParams<CoordinatorLayout.LayoutParams> {
+            width = spot.width()
+            gravity = Gravity.TOP or Gravity.START
+        }
+        bar.view.doOnLayout {
+            it.translationX = (spot.left - it.left).toFloat()
+            it.translationY = (spot.top - it.top).toFloat()
+        }
+        val layoutWatch = viewLifecycleOwner.lifecycleScope.launch {
+            while (true) {
+                delay(AUTO_SAVE_LAYOUT_POLL_MS)
+                if (!NativeLibrary.getScreenRects().contentEquals(screens)) {
+                    bar.dismiss()
+                    break
+                }
+            }
+        }
+        bar.addCallback(object : BaseTransientBottomBar.BaseCallback<Snackbar>() {
+            override fun onDismissed(transientBottomBar: Snackbar?, event: Int) {
+                layoutWatch.cancel()
+            }
+        })
+        resumedBar = bar
+        bar.show()
+    }
+
+    /// Over the top screen or beside the touch screen, clear of the touch screen and the controls
+    private fun findResumedBarSpot(bar: View, screens: IntArray?): Rect? {
+        val parent = binding.coordinatorLayout
+        val margin = resources.getDimensionPixelSize(R.dimen.spacing_med)
+        val minWidth = resources.getDimensionPixelSize(R.dimen.auto_save_bar_min_width)
+        val cutoutTop = ViewCompat.getRootWindowInsets(binding.root)
+            ?.getInsets(WindowInsetsCompat.Type.displayCutout())?.top ?: 0
+        val view = Rect(0, cutoutTop, parent.width, parent.height)
+        val surface = binding.surfaceEmulation
+        val rects = screens ?: IntArray(8)
+        val (top, touch) = listOf(0, 4).map { i ->
+            Rect(rects[i], rects[i + 1], rects[i + 2], rects[i + 3]).apply {
+                if (!isEmpty) {
+                    offset(surface.left, surface.top)
+                }
+            }
+        }
+        val overlay = binding.surfaceInputOverlay
+        val controls = overlay.controlBounds().map {
+            Rect(it).apply {
+                offset(overlay.left, overlay.top)
+                inset(-margin, -margin)
+            }
+        }
+        val regions = if (touch.isEmpty) {
+            listOf(top, Rect(view))
+        } else {
+            listOf(
+                top,
+                Rect(view.left, view.top, view.right, touch.top),
+                Rect(view.left, touch.bottom, view.right, view.bottom),
+                Rect(view.left, view.top, touch.left, view.bottom),
+                Rect(touch.right, view.top, view.right, view.bottom)
+            )
+        }
+        bar.measure(
+            View.MeasureSpec.makeMeasureSpec(parent.width, View.MeasureSpec.AT_MOST),
+            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+        )
+        val natural = bar.measuredWidth
+        for (region in regions) {
+            if (!region.intersect(view)) {
+                continue
+            }
+            val width = minOf(natural, region.width() - 2 * margin)
+            if (width < minOf(natural, minWidth)) {
+                continue
+            }
+            bar.measure(
+                View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+            )
+            val height = bar.measuredHeight
+            if (region.height() < height + 2 * margin) {
+                continue
+            }
+            val left = region.centerX() - width / 2
+            for (y in listOf(region.top + margin, region.bottom - margin - height)) {
+                val spot = Rect(left, y, left + width, y + height)
+                if (!Rect.intersects(spot, touch) &&
+                    controls.none { Rect.intersects(spot, it) }
+                ) {
+                    return spot
+                }
+            }
+        }
+        return null
+    }
+
     override fun onDestroyView() {
+        resumedBar = null
         perfStatsUpdater?.let { perfStatsUpdateHandler.removeCallbacks(it) }
         perfStatsUpdater = null
         super.onDestroyView()
@@ -631,53 +834,80 @@ class EmulationFragment :
         val savestates = NativeLibrary.getSavestateInfo()
 
         val popupMenu = PopupMenu(
-            requireContext(),
+            ContextThemeWrapper(requireContext(), R.style.ThemeOverlay_Citra_StateMenu),
             binding.inGameMenu.findViewById(R.id.menu_emulation_savestates)
         )
 
-        popupMenu.menu.apply {
-            for (i in 0 until NativeLibrary.SAVESTATE_SLOT_COUNT) {
-                val slot = i
-                var enableClick = isSaving
-                val text = if (slot == NativeLibrary.QUICKSAVE_SLOT) {
-                    getString(R.string.emulation_quicksave_slot)
-                } else {
-                    getString(R.string.emulation_empty_state_slot, slot)
-                }
+        val onClick = { slot: Int ->
+            if (isSaving) {
+                NativeLibrary.saveState(slot)
+                Toast.makeText(
+                    context,
+                    getString(R.string.saving),
+                    Toast.LENGTH_SHORT
+                ).show()
+            } else {
+                NativeLibrary.loadState(slot)
+                binding.drawerLayout.close()
+                Toast.makeText(
+                    context,
+                    getString(R.string.loading),
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
 
-                add(text).setEnabled(enableClick).setOnMenuItemClickListener {
-                    if (isSaving) {
-                        NativeLibrary.saveState(slot)
-                        Toast.makeText(
-                            context,
-                            getString(R.string.saving),
-                            Toast.LENGTH_SHORT
-                        ).show()
-                    } else {
-                        NativeLibrary.loadState(slot)
-                        binding.drawerLayout.close()
-                        Toast.makeText(
-                            context,
-                            getString(R.string.loading),
-                            Toast.LENGTH_SHORT
-                        ).show()
-                    }
+        popupMenu.menu.apply {
+            for (slot in 0 until NativeLibrary.SAVESTATE_SLOT_COUNT) {
+                val state = savestates?.find { it.slot == slot }
+                val text = when {
+                    slot == NativeLibrary.QUICKSAVE_SLOT && state != null ->
+                        getString(R.string.emulation_occupied_quicksave_slot, state.time)
+                    slot == NativeLibrary.QUICKSAVE_SLOT ->
+                        getString(R.string.emulation_quicksave_slot)
+                    state != null ->
+                        getString(R.string.emulation_occupied_state_slot, slot, state.time)
+                    else -> getString(R.string.emulation_empty_state_slot, slot)
+                }
+                val quick = slot == NativeLibrary.QUICKSAVE_SLOT
+                add(
+                    if (quick) STATE_GROUP_QUICK else STATE_GROUP_SLOTS,
+                    Menu.NONE,
+                    if (quick) 0 else NativeLibrary.AUTO_SAVESTATE_SLOTS + slot,
+                    text
+                ).setEnabled(isSaving || state != null).setOnMenuItemClickListener {
+                    onClick(slot)
                     true
                 }
             }
-        }
-
-        savestates?.forEach {
-            var text: String
-            if (it.slot == NativeLibrary.QUICKSAVE_SLOT) {
-                text = getString(R.string.emulation_occupied_quicksave_slot, it.time)
-            } else {
-                text = getString(R.string.emulation_occupied_state_slot, it.slot, it.time)
+            if (!isSaving) {
+                AutoSaveStates.list(savestates).forEachIndexed { index, state ->
+                    add(
+                        STATE_GROUP_AUTOMATIC,
+                        Menu.NONE,
+                        1 + index,
+                        getString(R.string.emulation_automatic_state, stateTimeText(state.time))
+                    ).setOnMenuItemClickListener {
+                        onClick(state.slot)
+                        true
+                    }
+                }
             }
-            popupMenu.menu.getItem(it.slot).setTitle(text).setEnabled(true)
         }
+        MenuCompat.setGroupDividerEnabled(popupMenu.menu, true)
 
         popupMenu.show()
+    }
+
+    private fun stateTimeText(time: Date?): String {
+        val today = Calendar.getInstance()
+        val saved = Calendar.getInstance().apply { time?.let { setTime(it) } }
+        val sameDay = saved.get(Calendar.YEAR) == today.get(Calendar.YEAR) &&
+            saved.get(Calendar.DAY_OF_YEAR) == today.get(Calendar.DAY_OF_YEAR)
+        return getString(
+            if (sameDay) R.string.auto_save_state_time_today else R.string.auto_save_state_time,
+            time
+        )
     }
 
     private fun showLoadStateSubmenu() {
@@ -1815,5 +2045,15 @@ class EmulationFragment :
 
     companion object {
         private val perfStatsUpdateHandler = Handler(Looper.myLooper()!!)
+
+        private const val AUTO_SAVE_TICK_MS = 1_000L
+        private const val AUTO_SAVE_MIN_RUN_MS = 5_000L
+        private const val AUTO_SAVE_EXIT_WAIT_MS = 10_000L
+        private const val AUTO_SAVE_RESUMED_SHOW_MS = 6_000
+        private const val AUTO_SAVE_LAYOUT_POLL_MS = 250L
+
+        private const val STATE_GROUP_QUICK = 1
+        private const val STATE_GROUP_AUTOMATIC = 2
+        private const val STATE_GROUP_SLOTS = 3
     }
 }

@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <optional>
 #include <codecvt>
 #include <thread>
 #include <dlfcn.h>
@@ -105,6 +106,19 @@ std::mutex paused_mutex;
 std::mutex running_mutex;
 std::condition_variable running_cv;
 
+// Slots of the automatic save states, past the slots of the menus
+constexpr u32 AutoSaveStateFirstSlot = 90;
+constexpr u32 AutoSaveStateSlots = 10;
+
+// A save the frontend asked for, made by the emulation thread between frames, also while paused
+std::mutex requested_save_mutex;
+std::condition_variable requested_save_cv;
+std::optional<u32> requested_save_slot;
+std::chrono::steady_clock::time_point requested_save_time;
+bool requested_save_ok = false;
+
+std::atomic<bool> restart_requested{false};
+
 // Guards the lifetime of s_surface/s_secondary_surface and the (re)creation of the
 // EmuWindow_Android and renderer objects that consume them. Android may destroy or replace the
 // Surface passed to us (on rotation, or if the fragment hosting the SurfaceView is torn
@@ -158,6 +172,49 @@ static bool HandleCoreError(Core::System::ResultStatus result, const std::string
     return env->CallStaticBooleanMethod(IDCache::GetNativeLibraryClass(), IDCache::GetOnCoreError(),
                                         ToJavaCoreError(result),
                                         env->NewStringUTF(details.c_str())) != JNI_FALSE;
+}
+
+static bool IsSaveRequested() {
+    std::scoped_lock lock{requested_save_mutex};
+    return requested_save_slot.has_value();
+}
+
+static void FinishRequestedSave(bool ok) {
+    {
+        std::scoped_lock lock{requested_save_mutex};
+        requested_save_slot.reset();
+        requested_save_ok = ok;
+    }
+    requested_save_cv.notify_all();
+}
+
+static void SaveRequestedState(Core::System& system) {
+    u32 slot{};
+    std::chrono::steady_clock::time_point time;
+    {
+        std::scoped_lock lock{requested_save_mutex};
+        if (!requested_save_slot) {
+            return;
+        }
+        slot = *requested_save_slot;
+        time = requested_save_time;
+    }
+    if (system.Kernel().AreAsyncOperationsPending()) {
+        if (std::chrono::steady_clock::now() - time > std::chrono::seconds(5)) {
+            LOG_ERROR(Frontend, "Could not save to slot {} with async operations pending", slot);
+            FinishRequestedSave(false);
+        } else if (pause_emulation) {
+            system.RunLoop();
+        }
+        return;
+    }
+    try {
+        system.SaveState(slot);
+        FinishRequestedSave(true);
+    } catch (const std::exception& e) {
+        LOG_ERROR(Frontend, "Could not save to slot {}: {}", slot, e.what());
+        FinishRequestedSave(false);
+    }
 }
 
 static void LoadDiskCacheProgress(VideoCore::LoadCallbackStage stage, int progress, int max,
@@ -379,6 +436,8 @@ static Core::System::ResultStatus RunCitra(const std::string& filepath) {
 
     stop_run = false;
     pause_emulation = false;
+    restart_requested = false;
+    FinishRequestedSave(false);
 
     LoadDiskCacheProgress(VideoCore::LoadCallbackStage::Prepare, 0, 0, "");
 
@@ -400,6 +459,16 @@ static Core::System::ResultStatus RunCitra(const std::string& filepath) {
 
     // Start running emulation
     while (!stop_run) {
+        if (restart_requested.exchange(false)) {
+            system.Reset();
+            LoadDiskCacheProgress(VideoCore::LoadCallbackStage::Prepare, 0, 0, "");
+            system.GPU().ApplyPerProgramSettings(program_id);
+            system.GPU().Renderer().Rasterizer()->LoadDefaultDiskResources(stop_run,
+                                                                           &LoadDiskCacheProgress);
+            LoadDiskCacheProgress(VideoCore::LoadCallbackStage::Complete, 0, 0, "");
+            continue;
+        }
+        SaveRequestedState(system);
         if (!pause_emulation) {
             const auto result = system.RunLoop();
             if (result == Core::System::ResultStatus::Success) {
@@ -428,7 +497,9 @@ static Core::System::ResultStatus RunCitra(const std::string& filepath) {
             Settings::values.volume = 0;
 
             std::unique_lock pause_lock{paused_mutex};
-            running_cv.wait(pause_lock, [] { return !pause_emulation || stop_run; });
+            running_cv.wait(pause_lock, [] {
+                return !pause_emulation || stop_run || restart_requested || IsSaveRequested();
+            });
             window->PollEvents();
         }
     }
@@ -1226,7 +1297,15 @@ jobjectArray Java_org_citra_citra_1emu_NativeLibrary_getSavestateInfo(
         return nullptr;
     }
 
-    const auto savestates = Core::ListSaveStates(title_id, system.Movie().GetCurrentMovieID());
+    const u64 movie_id = system.Movie().GetCurrentMovieID();
+    auto savestates = Core::ListSaveStates(title_id, movie_id);
+    for (u32 slot = AutoSaveStateFirstSlot; slot < AutoSaveStateFirstSlot + AutoSaveStateSlots;
+         ++slot) {
+        auto info = Core::GetSaveStateInfo(title_id, movie_id, slot);
+        if (info.slot == slot) {
+            savestates.push_back(std::move(info));
+        }
+    }
     const jobjectArray array =
         env->NewObjectArray(static_cast<jsize>(savestates.size()), savestate_info_class, nullptr);
     for (std::size_t i = 0; i < savestates.size(); ++i) {
@@ -1249,6 +1328,75 @@ void Java_org_citra_citra_1emu_NativeLibrary_saveState([[maybe_unused]] JNIEnv* 
 void Java_org_citra_citra_1emu_NativeLibrary_loadState([[maybe_unused]] JNIEnv* env,
                                                        [[maybe_unused]] jobject obj, jint slot) {
     Core::System::GetInstance().SendSignal(Core::System::Signal::Load, slot);
+}
+
+jboolean Java_org_citra_citra_1emu_NativeLibrary_saveStateNow([[maybe_unused]] JNIEnv* env,
+                                                              [[maybe_unused]] jobject obj,
+                                                              jint slot) {
+    if (stop_run || !Core::System::GetInstance().IsPoweredOn()) {
+        return false;
+    }
+    {
+        std::scoped_lock lock{requested_save_mutex};
+        if (requested_save_slot) {
+            return false;
+        }
+        requested_save_slot = static_cast<u32>(slot);
+        requested_save_time = std::chrono::steady_clock::now();
+        requested_save_ok = false;
+    }
+    std::scoped_lock lock{paused_mutex};
+    running_cv.notify_all();
+    return true;
+}
+
+jboolean Java_org_citra_citra_1emu_NativeLibrary_awaitSaveState([[maybe_unused]] JNIEnv* env,
+                                                                [[maybe_unused]] jobject obj,
+                                                                jlong timeout_ms) {
+    std::unique_lock lock{requested_save_mutex};
+    const bool done = requested_save_cv.wait_for(lock, std::chrono::milliseconds(timeout_ms),
+                                                 [] { return !requested_save_slot.has_value(); });
+    return done && requested_save_ok;
+}
+
+void Java_org_citra_citra_1emu_NativeLibrary_deleteState([[maybe_unused]] JNIEnv* env,
+                                                         [[maybe_unused]] jobject obj, jint slot) {
+    const Core::System& system{Core::System::GetInstance()};
+    u64 title_id{};
+    if (!system.IsPoweredOn() ||
+        system.GetAppLoader().ReadProgramId(title_id) != Loader::ResultStatus::Success) {
+        return;
+    }
+    Core::DeleteSaveState(title_id, system.Movie().GetCurrentMovieID(), static_cast<u32>(slot));
+}
+
+void Java_org_citra_citra_1emu_NativeLibrary_restartEmulation([[maybe_unused]] JNIEnv* env,
+                                                              [[maybe_unused]] jobject obj) {
+    restart_requested = true;
+    std::scoped_lock lock{paused_mutex};
+    running_cv.notify_all();
+}
+
+jintArray Java_org_citra_citra_1emu_NativeLibrary_getScreenRects(JNIEnv* env,
+                                                                 [[maybe_unused]] jobject obj) {
+    if (!window) {
+        return nullptr;
+    }
+    const Layout::FramebufferLayout layout = window->GetFramebufferLayout();
+    jint rects[8]{};
+    const auto put = [&rects](int at, bool shown, const Common::Rectangle<u32>& rect) {
+        if (shown) {
+            rects[at] = static_cast<jint>(rect.left);
+            rects[at + 1] = static_cast<jint>(rect.top);
+            rects[at + 2] = static_cast<jint>(rect.right);
+            rects[at + 3] = static_cast<jint>(rect.bottom);
+        }
+    };
+    put(0, layout.top_screen_enabled, layout.top_screen);
+    put(4, layout.bottom_screen_enabled, layout.bottom_screen);
+    jintArray result = env->NewIntArray(8);
+    env->SetIntArrayRegion(result, 0, 8, rects);
+    return result;
 }
 
 void Java_org_citra_citra_1emu_NativeLibrary_logDeviceInfo([[maybe_unused]] JNIEnv* env,

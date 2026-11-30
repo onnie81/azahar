@@ -28,4 +28,7 @@ std::vector<SaveStateInfo> ListSaveStates(u64 program_id, u64 movie_id);
 
 SaveStateInfo GetSaveStateInfo(u64 program_id, u64 movie_id, u32 slot);
 
+/// Removes the save state file of the slot, if there is one
+void DeleteSaveState(u64 program_id, u64 movie_id, u32 slot);
+
 } // namespace Core
