@@ -1899,6 +1899,29 @@ class SettingsFragmentPresenter(
         setSectionTitle(R.string.preferences_audio)
         sl.apply {
             add(
+                SingleChoiceSetting(
+                    editingSettings,
+                    IntSetting.AUDIO_EMULATION,
+                    R.string.audio_emulation,
+                    0,
+                    R.array.audioEmulationNames,
+                    R.array.audioEmulationValues,
+                    IntSetting.AUDIO_EMULATION.key,
+                    IntSetting.AUDIO_EMULATION.defaultValue
+                )
+            )
+            add(
+                SwitchSetting(
+                    editingSettings,
+                    BooleanSetting.ENABLE_DSP_LLE_JIT,
+                    R.string.dsp_lle_jit,
+                    0,
+                    BooleanSetting.ENABLE_DSP_LLE_JIT.key,
+                    BooleanSetting.ENABLE_DSP_LLE_JIT.defaultValue,
+                    isEnabled = editingSettings.get(IntSetting.AUDIO_EMULATION) != 0
+                )
+            )
+            add(
                 SliderSetting(
                     editingSettings,
                     FloatSetting.AUDIO_VOLUME,
