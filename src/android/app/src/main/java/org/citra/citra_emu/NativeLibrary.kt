@@ -692,8 +692,12 @@ object NativeLibrary {
     /// Saves on the emulation thread, also while paused, and returns without waiting
     external fun saveStateNow(slot: Int): Boolean
 
-    /// Waits for the save of saveStateNow, true when it was written
-    external fun awaitSaveState(timeoutMs: Long): Boolean
+    /// Loads on the emulation thread, also while paused, and returns without waiting
+    external fun loadStateNow(slot: Int): Boolean
+
+    /// Waits for the save of saveStateNow or the load of loadStateNow: 1 when it was done, 0 when
+    /// it failed, -1 when it is still running
+    external fun awaitStateRequest(timeoutMs: Long): Int
 
     external fun deleteState(slot: Int)
 
