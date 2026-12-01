@@ -48,6 +48,9 @@ public:
     Sample& operator[](std::size_t index) {
         return samples[head + index];
     }
+    const Sample& operator[](std::size_t index) const {
+        return samples[head + index];
+    }
     Sample& front() {
         return samples[head];
     }

@@ -4,7 +4,9 @@
 
 #pragma once
 
+#include <optional>
 #include <span>
+#include <vector>
 #include <boost/serialization/access.hpp>
 #include "audio_core/dsp_interface.h"
 
@@ -29,6 +31,25 @@ public:
     static bool IsJitSupported();
 
     static constexpr const char* SliceEventName = "DSP slice";
+
+    /// Where a structure the application shares with the DSP moved, in DSP words. The application
+    /// points at the structure or at one of its elements.
+    struct Relocation {
+        u16 from;
+        u16 to;
+        u16 size;
+        u16 element;
+    };
+
+    /**
+     * Starts the DSP for an application that ran on HLE so far: loads the component, initializes
+     * it as the application did, and moves the shared structures from where HLE has them to where
+     * the firmware has them. With aac_decoder, initializes the AAC decoder too, which HLE needs
+     * not. frame_semaphore is what the application sets after each audio frame. Returns how the
+     * structures moved, or nothing when the DSP did not start.
+     */
+    std::optional<std::vector<Relocation>> TakeOverFromHle(std::span<const u8> component,
+                                                           bool aac_decoder, u16 frame_semaphore);
 
     u16 RecvData(u32 register_number) override;
     bool RecvDataIsReady(u32 register_number) const override;

@@ -31,6 +31,11 @@ public:
     /// Moves the line by one frame.
     void Advance();
 
+    /// The length, in frames.
+    u16 FrameCount() const {
+        return static_cast<u16>(buffer[0].size() / samples_per_frame);
+    }
+
 private:
     // Limits the memory a garbage frame count could allocate (not a real hardware limit).
     static constexpr u32 max_samples = 4 * native_sample_rate;
@@ -59,6 +64,9 @@ public:
     }
 
     void ParseConfig(DspConfiguration::DelayEffect& config, std::size_t index);
+
+    /// Writes the effect's configuration, with its dirty flags. The work buffer is not known.
+    void WriteConfig(DspConfiguration::DelayEffect& config) const;
 
     void ProcessFrame(QuadFrame32& frame);
 
@@ -113,6 +121,9 @@ public:
     }
 
     void ParseConfig(DspConfiguration::ReverbEffect& config, std::size_t index);
+
+    /// Writes the effect's configuration, with its dirty flags. The work buffers are not known.
+    void WriteConfig(DspConfiguration::ReverbEffect& config) const;
 
     void ProcessFrame(QuadFrame32& frame);
 
