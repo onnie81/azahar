@@ -4,6 +4,8 @@
 
 #pragma once
 
+#include <optional>
+#include <utility>
 #include "common/hash.h"
 #include "video_core/pica/regs_internal.h"
 #include "video_core/shader/generator/profile.h"
@@ -81,6 +83,8 @@ struct FramebufferConfig {
         /// Color buffer format, only stored for the titles that need the accurate color truncation
         BitField<12, 3, Pica::FramebufferRegs::ColorFormat> color_format;
         BitField<15, 1, u32> truncate_color;
+        // The rasterizer outputs the depth and the shader does not write it
+        BitField<16, 1, u32> rasterizer_depth;
     };
     BlendConfig requested_rgb_blend{};
     BlendConfig requested_alpha_blend{};
@@ -109,8 +113,9 @@ struct FramebufferConfig {
             // fields
             FIELD_HASH(alpha_test_func), FIELD_HASH(scissor_test_mode), FIELD_HASH(depthmap_enable),
             FIELD_HASH(logic_op), FIELD_HASH(shadow_rendering), FIELD_HASH(alphablend_enable),
-            FIELD_HASH(color_format), FIELD_HASH(truncate_color), FIELD_HASH(requested_rgb_blend),
-            FIELD_HASH(requested_alpha_blend), FIELD_HASH(requested_logic_op),
+            FIELD_HASH(color_format), FIELD_HASH(truncate_color), FIELD_HASH(rasterizer_depth),
+            FIELD_HASH(requested_rgb_blend), FIELD_HASH(requested_alpha_blend),
+            FIELD_HASH(requested_logic_op),
 
             // nested layout
             BlendConfig::StructHash());
@@ -404,6 +409,9 @@ union UserConfig {
     }
 };
 static_assert(std::has_unique_object_representations_v<UserConfig>);
+
+/// The viewport depth range that has the rasterizer output the depth of the PICA, if there is one
+std::optional<std::pair<f32, f32>> ViewportDepthRange(const Pica::RegsInternal& regs);
 
 struct FSConfig {
     explicit FSConfig(const Pica::RegsInternal& regs, bool normalize = true,
