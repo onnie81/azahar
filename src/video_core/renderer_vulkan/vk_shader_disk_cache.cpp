@@ -156,6 +156,10 @@ std::optional<std::pair<u64, Shader* const>> ShaderDiskCache::UseFragmentShader(
     FSConfig fs_config{regs, false, parent.accurate_color_truncation};
     // The viewport takes the depth range where it can
     fs_config.framebuffer.rasterizer_depth.Assign(ViewportDepthRange(regs).has_value());
+    // The scissor rectangle of the draw keeps the inside of the scissor test
+    if (fs_config.framebuffer.scissor_test_mode == Pica::RasterizerRegs::ScissorMode::Include) {
+        fs_config.framebuffer.scissor_test_mode.Assign(Pica::RasterizerRegs::ScissorMode::Disabled);
+    }
     const auto [it_regs, new_regs] = reg_hash_to_fs.try_emplace(fs_config.Hash());
     if (!new_regs) {
         return it_regs->second;
