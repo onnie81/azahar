@@ -737,7 +737,7 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
         pipeline_info.state.depth_stencil = saved_depth_stencil;
     });
 
-    const bool pass_covers = renderpass_cache.Covers(framebuffer);
+    const bool pass_covers = renderpass_cache.Covers(framebuffer, draw_rect);
     use_attachments(pass_covers);
     if (!using_color_fb) {
         pipeline_info.state.blending.color_write_mask = 0;
@@ -786,7 +786,7 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
     UploadUniforms(accelerate);
 
     // Begin rendering
-    use_attachments(renderpass_cache.BeginRendering(framebuffer));
+    use_attachments(renderpass_cache.BeginRendering(framebuffer, draw_rect));
 
     // Draw the vertex batch, once for every place the viewport lands
     bool succeeded = true;
