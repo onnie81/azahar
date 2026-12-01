@@ -24,7 +24,7 @@ class SliderViewHolder(val binding: ListItemSettingBinding, adapter: SettingsAda
             binding.textSettingDescription.visibility = View.GONE
         }
         binding.textSettingValue.visibility = View.VISIBLE
-        binding.textSettingValue.text = "${setting.valueAsString}${setting.units}"
+        binding.textSettingValue.text = setting.displayText
 
         if (setting.isActive) {
             binding.textSettingName.alpha = 1f

@@ -416,7 +416,7 @@ class SettingsAdapter(val fragmentView: SettingsFragmentView, val context: Conte
                 sliderBinding.slider.value = when (item.setting?.defaultValue) {
                     is Float -> item.setting!!.defaultValue as Float
                     is Int -> (item.setting!!.defaultValue as Int).toFloat()
-                    else -> 0f
+                    else -> item.defaultValue ?: item.min.toFloat()
                 }
                 onClick(dialog, which)
             }
