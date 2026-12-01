@@ -77,6 +77,11 @@ public:
     /// Attempts to reinterpret a rectangle of source to another rectangle of dest
     bool Reinterpret(Surface& source, Surface& dest, const VideoCore::TextureCopy& copy);
 
+    bool Relayout(std::span<const VideoCore::RelayoutSource<Surface>>, Surface&,
+                  const VideoCore::SurfaceParams&, std::span<const u8>) {
+        return false;
+    }
+
     /// Fills the rectangle of the texture with the clear value provided
     void ClearTexture(Surface& surface, const VideoCore::TextureClear& clear);
 

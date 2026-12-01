@@ -23,6 +23,7 @@
 #include "video_core/host_shaders/full_screen_triangle_vert.h"
 #include "video_core/host_shaders/vulkan_blit_depth_stencil_frag.h"
 #include "video_core/host_shaders/vulkan_depth_to_buffer_comp.h"
+#include "video_core/host_shaders/vulkan_relayout_comp.h"
 
 // Texture filtering shader includes
 #include "video_core/host_shaders/texture_filtering/bicubic_frag.h"
@@ -68,6 +69,18 @@ constexpr std::array<vk::DescriptorSetLayoutBinding, 3> COMPUTE_BUFFER_BINDINGS 
     {1, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eCompute},
     {2, vk::DescriptorType::eStorageBuffer, 1, vk::ShaderStageFlagBits::eCompute},
 }};
+
+constexpr std::array<vk::DescriptorSetLayoutBinding, 3> RELAYOUT_BINDINGS = {{
+    {0, vk::DescriptorType::eStorageBuffer, 1, vk::ShaderStageFlagBits::eCompute},
+    {1, vk::DescriptorType::eStorageBuffer, 1, vk::ShaderStageFlagBits::eCompute},
+    {2, vk::DescriptorType::eStorageBuffer, 1, vk::ShaderStageFlagBits::eCompute},
+}};
+
+inline constexpr vk::PushConstantRange RELAYOUT_PUSH_CONSTANT_RANGE{
+    .stageFlags = vk::ShaderStageFlagBits::eCompute,
+    .offset = 0,
+    .size = sizeof(RelayoutInfo),
+};
 
 constexpr std::array<vk::DescriptorSetLayoutBinding, 2> TWO_TEXTURES_BINDINGS = {{
     {0, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eFragment},
@@ -322,6 +335,7 @@ BlitHelper::BlitHelper(const Instance& instance_, Scheduler& scheduler_,
                               16},
       three_textures_provider{instance, scheduler.GetMasterSemaphore(), THREE_TEXTURES_BINDINGS,
                               16},
+      relayout_provider{instance, scheduler.GetMasterSemaphore(), RELAYOUT_BINDINGS, 16},
       compute_pipeline_layout{
           device.createPipelineLayout(PipelineLayoutCreateInfo(&compute_provider.Layout(), true))},
       compute_buffer_pipeline_layout{device.createPipelineLayout(
@@ -332,6 +346,12 @@ BlitHelper::BlitHelper(const Instance& instance_, Scheduler& scheduler_,
           PipelineLayoutCreateInfo(&single_texture_provider.Layout(), false, true))},
       three_textures_pipeline_layout{device.createPipelineLayout(
           PipelineLayoutCreateInfo(&three_textures_provider.Layout(), false, true))},
+      relayout_pipeline_layout{device.createPipelineLayout(vk::PipelineLayoutCreateInfo{
+          .setLayoutCount = 1,
+          .pSetLayouts = &relayout_provider.Layout(),
+          .pushConstantRangeCount = 1,
+          .pPushConstantRanges = &RELAYOUT_PUSH_CONSTANT_RANGE,
+      })},
       full_screen_vert{Compile(HostShaders::FULL_SCREEN_TRIANGLE_VERT,
                                vk::ShaderStageFlagBits::eVertex, device)},
       d24s8_to_rgba8_comp{Compile(HostShaders::VULKAN_D24S8_TO_RGBA8_COMP,
@@ -342,6 +362,8 @@ BlitHelper::BlitHelper(const Instance& instance_, Scheduler& scheduler_,
                                  : VK_NULL_HANDLE},
       depth_to_buffer_comp{Compile(HostShaders::VULKAN_DEPTH_TO_BUFFER_COMP,
                                    vk::ShaderStageFlagBits::eCompute, device)},
+      relayout_comp{
+          Compile(HostShaders::VULKAN_RELAYOUT_COMP, vk::ShaderStageFlagBits::eCompute, device)},
       blit_depth_stencil_frag{VK_NULL_HANDLE},
       // Texture filtering shader modules
       bicubic_frag{Compile(HostShaders::BICUBIC_FRAG, vk::ShaderStageFlagBits::eFragment, device)},
@@ -364,6 +386,7 @@ BlitHelper::BlitHelper(const Instance& instance_, Scheduler& scheduler_,
               : VK_NULL_HANDLE},
       depth_to_buffer_pipeline{
           MakeComputePipeline(depth_to_buffer_comp, compute_buffer_pipeline_layout)},
+      relayout_pipeline{MakeComputePipeline(relayout_comp, relayout_pipeline_layout)},
       depth_blit_pipeline{VK_NULL_HANDLE},
       linear_sampler{device.createSampler(SAMPLER_CREATE_INFO<vk::Filter::eLinear>)},
       nearest_sampler{device.createSampler(SAMPLER_CREATE_INFO<vk::Filter::eNearest>)} {
@@ -432,12 +455,14 @@ BlitHelper::~BlitHelper() {
     device.destroyPipelineLayout(two_textures_pipeline_layout);
     device.destroyPipelineLayout(single_texture_pipeline_layout);
     device.destroyPipelineLayout(three_textures_pipeline_layout);
+    device.destroyPipelineLayout(relayout_pipeline_layout);
     device.destroyShaderModule(full_screen_vert);
     device.destroyShaderModule(d24s8_to_rgba8_comp);
     if (d24s8_to_rgba8_ms_comp) {
         device.destroyShaderModule(d24s8_to_rgba8_ms_comp);
     }
     device.destroyShaderModule(depth_to_buffer_comp);
+    device.destroyShaderModule(relayout_comp);
     if (blit_depth_stencil_frag) {
         device.destroyShaderModule(blit_depth_stencil_frag);
     }
@@ -459,6 +484,7 @@ BlitHelper::~BlitHelper() {
     device.destroyRenderPass(xy_renderpass);
     device.destroyRenderPass(lumad_renderpass);
     device.destroyPipeline(depth_to_buffer_pipeline);
+    device.destroyPipeline(relayout_pipeline);
     device.destroyPipeline(d24s8_to_rgba8_pipeline);
     if (d24s8_to_rgba8_ms_pipeline) {
         device.destroyPipeline(d24s8_to_rgba8_ms_pipeline);
@@ -742,6 +768,41 @@ bool BlitHelper::ReinterpretColor16(Surface& source, Surface& dest,
                                vk::DependencyFlagBits::eByRegion, {}, {}, post_barrier);
     });
     return true;
+}
+
+void BlitHelper::Relayout(vk::Buffer source, vk::Buffer upload, vk::DeviceSize memory_offset,
+                          vk::DeviceSize memory_size, vk::DeviceSize dest_offset,
+                          vk::DeviceSize dest_size, const RelayoutInfo& info) {
+    const auto descriptor_set = relayout_provider.Commit();
+    update_queue.AddBuffer(descriptor_set, 0, source, 0, VK_WHOLE_SIZE,
+                           vk::DescriptorType::eStorageBuffer);
+    update_queue.AddBuffer(descriptor_set, 1, upload, memory_offset, memory_size,
+                           vk::DescriptorType::eStorageBuffer);
+    update_queue.AddBuffer(descriptor_set, 2, upload, dest_offset, dest_size,
+                           vk::DescriptorType::eStorageBuffer);
+
+    renderpass_cache.EndRendering();
+    scheduler.Record([this, descriptor_set, info](vk::CommandBuffer cmdbuf) {
+        const vk::MemoryBarrier source_barrier = {
+            .srcAccessMask = vk::AccessFlagBits::eTransferWrite | vk::AccessFlagBits::eShaderWrite,
+            .dstAccessMask = vk::AccessFlagBits::eShaderRead,
+        };
+        const vk::MemoryBarrier dest_barrier = {
+            .srcAccessMask = vk::AccessFlagBits::eShaderWrite,
+            .dstAccessMask = vk::AccessFlagBits::eTransferRead,
+        };
+        cmdbuf.pipelineBarrier(
+            vk::PipelineStageFlagBits::eTransfer | vk::PipelineStageFlagBits::eComputeShader,
+            vk::PipelineStageFlagBits::eComputeShader, {}, source_barrier, {}, {});
+        cmdbuf.bindDescriptorSets(vk::PipelineBindPoint::eCompute, relayout_pipeline_layout, 0,
+                                  descriptor_set, {});
+        cmdbuf.bindPipeline(vk::PipelineBindPoint::eCompute, relayout_pipeline);
+        cmdbuf.pushConstants(relayout_pipeline_layout, vk::ShaderStageFlagBits::eCompute, 0,
+                             sizeof(info), &info);
+        cmdbuf.dispatch((info.groups + 63) / 64, 1, 1);
+        cmdbuf.pipelineBarrier(vk::PipelineStageFlagBits::eComputeShader,
+                               vk::PipelineStageFlagBits::eTransfer, {}, dest_barrier, {}, {});
+    });
 }
 
 bool BlitHelper::DepthToBuffer(Surface& source, vk::Buffer buffer,

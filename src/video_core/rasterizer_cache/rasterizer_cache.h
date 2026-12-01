@@ -1181,10 +1181,13 @@ void RasterizerCache<T>::ValidateSurface(SurfaceId surface_id, PAddr addr, u32 s
             continue;
         }
 
-        FlushRegion(params.addr, params.size);
-        const bool use_custom = use_custom_textures || custom_tex_manager.HasImportedMaterials();
-        if (!use_custom || !UploadCustomSurface(surface_id, interval)) {
-            UploadSurface(slot_surfaces[surface_id], interval);
+        if (!RelayoutSurface(surface_id, params)) {
+            FlushRegion(params.addr, params.size);
+            const bool use_custom =
+                use_custom_textures || custom_tex_manager.HasImportedMaterials();
+            if (!use_custom || !UploadCustomSurface(surface_id, interval)) {
+                UploadSurface(slot_surfaces[surface_id], interval);
+            }
         }
         notify_validated(params.GetInterval());
     }
@@ -1196,6 +1199,43 @@ void RasterizerCache<T>::ValidateSurface(SurfaceId surface_id, PAddr addr, u32 s
         runtime.GenerateMipmaps(surface);
         RecordDebugOp(SurfaceOp::GenerateMipmaps, surface.addr, surface.end, &surface);
     }
+}
+
+template <class T>
+bool RasterizerCache<T>::RelayoutSurface(SurfaceId surface_id, const SurfaceParams& params) {
+    Surface& surface = slot_surfaces[surface_id];
+    if (!surface.is_tiled || use_custom_textures || custom_tex_manager.HasImportedMaterials() ||
+        dump_textures) {
+        return false;
+    }
+
+    const SurfaceInterval interval = params.GetInterval();
+    std::array<RelayoutSource<Surface>, 3> sources;
+    std::size_t count = 0;
+    for (const auto& [region, id] : RangeFromInterval(dirty_regions, interval)) {
+        Surface& source = slot_surfaces[id];
+        const SurfaceInterval part = region & interval;
+        if (count == sources.size() || source.type == SurfaceType::Fill || !source.is_tiled ||
+            source.LevelOf(boost::icl::first(part)) != source.LevelOf(boost::icl::last(part))) {
+            return false;
+        }
+        sources[count++] = {
+            .surface = &source,
+            .info = source.FromInterval(part),
+            .begin = boost::icl::first(part) - params.addr,
+            .end = boost::icl::last_next(part) - params.addr,
+        };
+    }
+    if (count == 0) {
+        return false;
+    }
+
+    MemoryRef guest_ptr = memory.GetPhysicalRef(params.addr);
+    if (!guest_ptr || guest_ptr.GetSize() < params.size) {
+        return false;
+    }
+    return runtime.Relayout(std::span{sources.data(), count}, surface, params,
+                            guest_ptr.GetWriteBytes(params.size));
 }
 
 template <class T>
