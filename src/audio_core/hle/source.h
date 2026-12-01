@@ -5,6 +5,7 @@
 #pragma once
 
 #include <array>
+#include <span>
 #include <vector>
 #include <boost/serialization/array.hpp>
 #include <boost/serialization/deque.hpp>
@@ -72,6 +73,15 @@ public:
      * that a DSP that starts afresh with it plays on from here.
      */
     void WriteConfig(SourceConfiguration::Configuration& config, s16_le (&adpcm_coeffs)[16]) const;
+
+    /**
+     * Goes on from where the firmware plays this source: its settings, and its status of the last
+     * frame. The buffers come from the two regions' configurations, the newest first.
+     */
+    void TakeOver(const SourceConfiguration::Configuration& configuration,
+                  const std::array<s16, 16>& adpcm_coeffs, const SourceStatus::Status& status,
+                  const std::array<const SourceConfiguration::Configuration*, 2>& regions,
+                  std::span<const u32> firmware_addresses);
 
 private:
     const std::size_t source_id;
