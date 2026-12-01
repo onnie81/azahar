@@ -48,6 +48,9 @@ public:
      */
     void ProcessFrame(StereoFrame16& frame);
 
+    /// Writes the filters' configuration, with its dirty flags
+    void WriteConfig(SourceConfiguration::Configuration& config) const;
+
 private:
     bool simple_filter_enabled;
     bool biquad_filter_enabled;
@@ -65,6 +68,7 @@ private:
          * @param config Configuration from DSP shared memory.
          */
         void Configure(SourceConfiguration::Configuration::SimpleFilter config);
+        void Write(SourceConfiguration::Configuration::SimpleFilter& config) const;
 
         /**
          * Processes a single stereo PCM16 sample.
@@ -93,6 +97,7 @@ private:
          * @param config Configuration from DSP shared memory.
          */
         void Configure(SourceConfiguration::Configuration::BiquadFilter config);
+        void Write(SourceConfiguration::Configuration::BiquadFilter& config) const;
 
         /**
          * Processes a single stereo PCM16 sample.

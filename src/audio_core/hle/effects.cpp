@@ -151,4 +151,18 @@ void ReverbEffect::ProcessFrame(QuadFrame32& frame) {
     // TODO: Implement
     (void)frame;
 }
+void DelayEffect::WriteConfig(DspConfiguration::DelayEffect& config) const {
+    config.enable = enabled ? 1 : 0;
+    if (enabled) {
+        constexpr float q7_scale = 128.0f;
+        config.frame_count = static_cast<u16>(delay_samples / samples_per_frame);
+        config.g = static_cast<s16>(std::lround(g * q7_scale));
+        config.a = static_cast<s16>(std::lround(a * q7_scale));
+        config.b = static_cast<s16>(std::lround(b * q7_scale));
+    }
+    config.enable_dirty.Assign(1);
+    config.work_buffer_address_dirty.Assign(1);
+    config.other_dirty.Assign(1);
+}
+
 } // namespace AudioCore::HLE
