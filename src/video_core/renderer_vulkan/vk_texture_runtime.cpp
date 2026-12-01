@@ -783,15 +783,6 @@ bool TextureRuntime::BlitTextures(Surface& source, Surface& dest,
 
     renderpass_cache.EndRendering();
 
-    // Must resolve images first
-    // Todo(wunk): Add a "dirty" flag for msaa resolves to avoid redundant image resolves
-    if (source.sample_count > 1) {
-        blit_helper.ResolveTexture(source);
-    }
-    if (dest.sample_count > 1) {
-        blit_helper.ResolveTexture(dest);
-    }
-
     const RecordParams params = {
         .aspect = source.Aspect(),
         .filter = vk::Filter::eNearest,
