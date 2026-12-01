@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <array>
+#include <optional>
 #include "audio_core/codec.h"
 #include "audio_core/hle/common.h"
 #include "audio_core/hle/source.h"
@@ -529,6 +530,146 @@ SourceStatus::Status Source::GetCurrentStatus() {
     ret.last_buffer_id = state.last_buffer_id;
 
     return ret;
+}
+
+void Source::TakeOver(const SourceConfiguration::Configuration& configuration,
+                      const std::array<s16, 16>& adpcm_coeffs, const SourceStatus::Status& status,
+                      const std::array<const SourceConfiguration::Configuration*, 2>& regions,
+                      std::span<const u32> firmware_addresses) {
+    using C = SourceConfiguration::Configuration;
+    Reset();
+    C config = configuration;
+    config.dirty_raw =
+        decltype(C::rate_multiplier_dirty)::mask | decltype(C::adpcm_coefficients_dirty)::mask |
+        decltype(C::gain_0_dirty)::mask | decltype(C::gain_1_dirty)::mask |
+        decltype(C::gain_2_dirty)::mask | decltype(C::filters_enabled_dirty)::mask |
+        decltype(C::simple_filter_dirty)::mask | decltype(C::biquad_filter_dirty)::mask |
+        decltype(C::interpolation_dirty)::mask | decltype(C::format_dirty)::mask |
+        decltype(C::mono_or_stereo_dirty)::mask | decltype(C::sync_count_dirty)::mask;
+    config.sync_count = status.sync_count;
+    if (!(config.rate_multiplier > 0.0f)) {
+        // Never set, the source keeps its default
+        config.rate_multiplier_dirty.Assign(0);
+    }
+    s16_le coeffs[16];
+    std::copy(adpcm_coeffs.begin(), adpcm_coeffs.end(), coeffs);
+    ParseConfig(config, coeffs);
+    state.enabled = status.is_enabled != 0;
+    state.last_buffer_id = status.last_buffer_id;
+
+    const u16 current = status.current_buffer_id;
+    if (current == 0) {
+        return;
+    }
+    std::vector<Buffer> buffers;
+    for (const C* region : regions) {
+        if (region->physical_address != 0 && region->buffer_id != 0) {
+            buffers.push_back({region->physical_address,
+                               region->length,
+                               static_cast<u8>(region->adpcm_ps),
+                               {region->adpcm_yn[0], region->adpcm_yn[1]},
+                               region->adpcm_dirty != 0,
+                               region->is_looping != 0,
+                               region->buffer_id,
+                               state.mono_or_stereo,
+                               state.format,
+                               false,
+                               0,
+                               false});
+        }
+        for (const auto& b : region->buffers) {
+            if (b.physical_address != 0) {
+                buffers.push_back({b.physical_address,
+                                   b.length,
+                                   static_cast<u8>(b.adpcm_ps),
+                                   {b.adpcm_yn[0], b.adpcm_yn[1]},
+                                   b.adpcm_dirty != 0,
+                                   b.is_looping != 0,
+                                   b.buffer_id,
+                                   state.mono_or_stereo,
+                                   state.format,
+                                   true,
+                                   0,
+                                   false});
+            }
+        }
+    }
+    // Entries left from earlier buffers may have the same ids: a buffer must lie in FCRAM, the one
+    // playing must have the position, and one whose address the firmware keeps comes first.
+    const auto fits = [](const Buffer& buffer) {
+        const u64 channels = buffer.mono_or_stereo == MonoOrStereo::Stereo ? 2 : 1;
+        const u64 samples = buffer.length;
+        const u64 bytes = buffer.format == Format::ADPCM  ? (samples + 13) / 14 * 8
+                          : buffer.format == Format::PCM8 ? samples * channels
+                                                          : samples * 2 * channels;
+        return samples > 0 && buffer.physical_address >= Memory::FCRAM_PADDR &&
+               buffer.physical_address + bytes <= Memory::FCRAM_PADDR + Memory::FCRAM_N3DS_SIZE;
+    };
+    const auto find = [&](u16 id, u32 position) -> std::optional<Buffer> {
+        std::optional<Buffer> found;
+        for (const auto& buffer : buffers) {
+            if (buffer.buffer_id != id || position >= buffer.length || !fits(buffer)) {
+                continue;
+            }
+            if (std::binary_search(firmware_addresses.begin(), firmware_addresses.end(),
+                                   buffer.physical_address)) {
+                return buffer;
+            }
+            if (!found) {
+                found = buffer;
+            }
+        }
+        return found;
+    };
+    const auto step_buffer_id = [](u16 id, s32 delta) -> u16 {
+        // Buffer ID 0 is the "no buffer" sentinel; valid IDs wrap 0xFFFF <-> 1.
+        const s32 zero_based = static_cast<s32>(id) - 1;
+        const s32 wrapped = ((zero_based + delta) % 0xFFFF + 0xFFFF) % 0xFFFF;
+        return static_cast<u16>(wrapped + 1);
+    };
+    if (auto playing = find(current, status.buffer_position)) {
+        playing->play_position = status.buffer_position;
+        playing->from_queue = false;
+        if (playing->format == Format::ADPCM && !playing->adpcm_dirty) {
+            // The decoder goes on from the buffers before, as the firmware's did.
+            Codec::ADPCMState adpcm{};
+            bool known = false;
+            constexpr u32 MaxHistorySamples = 0x40000;
+            for (const u16 back : {2, 1}) {
+                const auto previous = find(step_buffer_id(current, -static_cast<s32>(back)), 0);
+                if (!previous || previous->format != Format::ADPCM ||
+                    previous->length > MaxHistorySamples) {
+                    continue;
+                }
+                if (previous->adpcm_dirty) {
+                    adpcm.yn1 = previous->adpcm_yn[0];
+                    adpcm.yn2 = previous->adpcm_yn[1];
+                }
+                if (const u8* data = memory_system->GetPhysicalPointer(previous->physical_address &
+                                                                       0xFFFFFFFC)) {
+                    Codec::DecodeADPCM(data, previous->length, state.adpcm_coeffs, adpcm);
+                    known = true;
+                }
+            }
+            if (known) {
+                playing->adpcm_dirty = true;
+                playing->adpcm_yn = {static_cast<u16>(adpcm.yn1), static_cast<u16>(adpcm.yn2)};
+            }
+        }
+        state.input_queue.push(*playing);
+    } else {
+        LOG_WARNING(Audio_DSP, "source_id={} buffer_id={}: the buffer is not in the regions",
+                    source_id, current);
+    }
+    // The buffers queued after it, with the ids that follow (wrapping 0xFFFF -> 1)
+    constexpr u16 MaxQueued = 64;
+    for (u16 ahead = 1; ahead <= MaxQueued; ++ahead) {
+        const auto buffer = find(step_buffer_id(current, static_cast<s32>(ahead)), 0);
+        if (!buffer) {
+            break;
+        }
+        state.input_queue.push(*buffer);
+    }
 }
 
 void Source::WriteConfig(SourceConfiguration::Configuration& config,

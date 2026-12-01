@@ -5,6 +5,8 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
+#include <cstddef>
 #include <cstring>
 #include <deque>
 #include <functional>
@@ -33,6 +35,7 @@
 #include "core/core_timing.h"
 #include "core/hle/service/cfg/cfg.h"
 #include "core/hle/service/dsp/dsp_dsp.h"
+#include "core/memory.h"
 
 namespace AudioCore {
 
@@ -294,9 +297,6 @@ struct DspLle::Impl final {
     std::atomic<u32> takeover_samples = std::numeric_limits<u32>::max();
 
     std::array<s16, 2> ShapeTakeOver(std::array<s16, 2> sample) {
-        if (replaying) {
-            return {};
-        }
         const u32 n = takeover_samples;
         if (n >= TakeOverMuteSamples + TakeOverFadeSamples) {
             return sample;
@@ -416,7 +416,8 @@ struct DspLle::Impl final {
     }
 
     void RunTeakraSlice() {
-        if (multithread) {
+        // A replay runs the DSP on this thread, and what it raises is not for the application.
+        if (multithread && !replaying) {
             if (!teakra_thread.joinable()) {
                 // Stopping the thread finishes the slice it runs, which is then not run again.
                 const bool slice_done = dsp_cycles > sync_cycles;
@@ -429,7 +430,9 @@ struct DspLle::Impl final {
             sync_cycles = dsp_cycles;
         }
         sync_ticks = core_timing.GetGlobalTicks();
-        DeliverInterrupts();
+        if (!replaying) {
+            DeliverInterrupts();
+        }
     }
 
     void TeakraSliceEvent(u64 late) {
@@ -557,7 +560,8 @@ struct DspLle::Impl final {
         return size & PipeStatus::PtrMask;
     }
 
-    void LoadComponent(std::span<const u8> buffer, std::span<const u8> special_segment) {
+    void LoadComponent(std::span<const u8> buffer, std::span<const u8> special_segment,
+                       bool schedule = true) {
         if (loaded) {
             LOG_ERROR(Audio_DSP, "Component already loaded!");
             return;
@@ -583,7 +587,9 @@ struct DspLle::Impl final {
             LoadSpecialSegment(dsp, special_segment);
         }
 
-        core_timing.ScheduleEvent(TeakraSlice, teakra_slice_event, 0);
+        if (schedule) {
+            core_timing.ScheduleEvent(TeakraSlice, teakra_slice_event, 0);
+        }
 
         // Wait for initialization
         if (dsp.recv_data_on_start) {
@@ -703,6 +709,85 @@ struct DspLle::Impl final {
             }
             const u16 value = now == counter ? last : static_cast<u16>(last - 1);
             std::memcpy(GetDspDataPointer(address * 2), &value, sizeof(u16));
+        }
+    }
+
+    // All the DSP is at a moment, to go back to it after running the DSP for a replay.
+    struct Snapshot {
+        std::vector<u8> memory;
+        std::vector<u8> teakra_state;
+        bool loaded;
+        u16 pipe_base_waddr;
+        bool semaphore_signaled;
+        bool data_signaled;
+        std::deque<HostWrite> host_writes;
+        std::array<bool, 3> index_data_pending;
+        u64 last_arrival;
+        u64 dsp_cycles;
+        u64 step_end;
+        u64 sync_cycles;
+        s64 sync_ticks;
+        std::deque<PendingInterrupt> pending_interrupts;
+
+        u16 Word(u32 address) const {
+            u16 value;
+            std::memcpy(&value, memory.data() + DspDataOffset + address * 2, sizeof(u16));
+            return value;
+        }
+    };
+
+    Snapshot TakeSnapshot() {
+        const u8* memory = teakra.GetDspMemory();
+        std::lock_guard host_lock(host_mutex);
+        std::lock_guard interrupt_lock(interrupt_mutex);
+        return Snapshot{
+            .memory = std::vector<u8>(memory, memory + Teakra::DspMemorySize),
+            .teakra_state = teakra.SaveState(),
+            .loaded = loaded,
+            .pipe_base_waddr = pipe_base_waddr,
+            .semaphore_signaled = semaphore_signaled,
+            .data_signaled = data_signaled,
+            .host_writes = host_writes,
+            .index_data_pending = index_data_pending,
+            .last_arrival = last_arrival,
+            .dsp_cycles = dsp_cycles,
+            .step_end = step_end,
+            .sync_cycles = sync_cycles,
+            .sync_ticks = sync_ticks,
+            .pending_interrupts = pending_interrupts,
+        };
+    }
+
+    void RestoreSnapshot(const Snapshot& snapshot) {
+        const bool state_loaded = teakra.LoadState(snapshot.teakra_state);
+        ASSERT(state_loaded);
+        std::memcpy(teakra.GetDspMemory(), snapshot.memory.data(), snapshot.memory.size());
+        std::lock_guard host_lock(host_mutex);
+        std::lock_guard interrupt_lock(interrupt_mutex);
+        loaded = snapshot.loaded;
+        pipe_base_waddr = snapshot.pipe_base_waddr;
+        semaphore_signaled = snapshot.semaphore_signaled;
+        data_signaled = snapshot.data_signaled;
+        host_writes = snapshot.host_writes;
+        index_data_pending = snapshot.index_data_pending;
+        last_arrival = snapshot.last_arrival;
+        dsp_cycles = snapshot.dsp_cycles;
+        step_end = snapshot.step_end;
+        sync_cycles = snapshot.sync_cycles;
+        sync_ticks = snapshot.sync_ticks;
+        pending_interrupts = snapshot.pending_interrupts;
+    }
+
+    static constexpr u32 RegionStride = 0x10000;
+    static constexpr int FrameSlices = 64;
+
+    // Has the firmware take the application's frame `counter`, which is in region counter % 2.
+    void RunFrame(u32 frame_counter_address, u16 counter, u16 semaphore) {
+        std::memcpy(GetDspDataPointer((frame_counter_address + (counter % 2) * RegionStride) * 2),
+                    &counter, sizeof(u16));
+        SetSemaphore(semaphore);
+        for (int i = 0; i < FrameSlices; ++i) {
+            RunTeakraSlice();
         }
     }
 
@@ -996,6 +1081,329 @@ std::optional<std::vector<DspLle::Relocation>> DspLle::TakeOverFromHle(
     return relocations;
 }
 
+std::optional<std::pair<DspFirmwareState, std::vector<DspLle::Relocation>>> DspLle::HandOverToHle(
+    std::span<const u8> component, u16 frame_semaphore) {
+    using Configuration = HLE::SourceConfiguration::Configuration;
+    using DspConfiguration = HLE::DspConfiguration;
+    constexpr u32 RegionStride = Impl::RegionStride;
+    constexpr u32 RegionStart = 0x8000;
+    constexpr u32 RegionEnd = 0xC000;
+    constexpr u32 DataWords = 0x20000;
+    DspFirmwareState state;
+    if (!impl->loaded) {
+        return std::make_pair(std::move(state), std::vector<Relocation>{});
+    }
+    if (component.empty()) {
+        return std::nullopt;
+    }
+
+    const auto began = std::chrono::steady_clock::now();
+    impl->StopTeakraThread();
+    impl->replaying = true;
+    SCOPE_EXIT({ impl->replaying = false; });
+    const Impl::Snapshot start = impl->TakeSnapshot();
+    SCOPE_EXIT({ impl->RestoreSnapshot(start); });
+
+    // The firmware tells where its structures are when it is initialized, which is replayed on the
+    // component and undone.
+    std::array<u8, 0x214> filters{};
+    if (auto cfg = Service::CFG::GetModule(system)) {
+        filters = cfg->Get3dFilters();
+    }
+    impl->loaded = false;
+    impl->LoadComponent(component, filters, false);
+    const auto addresses = impl->ReplayInitialize();
+    impl->RestoreSnapshot(start);
+    if (!addresses || addresses->size() != HLE::struct_locations.size()) {
+        LOG_ERROR(Audio_DSP, "The DSP did not give the addresses of its structures");
+        return std::nullopt;
+    }
+    std::vector<Relocation> relocations;
+    for (std::size_t i = 0; i < addresses->size(); ++i) {
+        const u16 from = (*addresses)[i];
+        if (from < RegionStart || from >= RegionEnd) {
+            LOG_ERROR(Audio_DSP, "The DSP has structure {} at 0x{:04X}", i, from);
+            return std::nullopt;
+        }
+        u32 end = std::min<u32>(from + HLE::struct_locations[i].size, RegionEnd);
+        for (const u16 other : *addresses) {
+            if (other > from) {
+                end = std::min<u32>(end, other);
+            }
+        }
+        relocations.push_back({from, HLE::struct_locations[i].address, static_cast<u16>(end - from),
+                               HLE::struct_locations[i].element});
+    }
+    const u32 counter_address = relocations[0].from;
+    const u32 configurations = relocations[1].from;
+    const u32 statuses = relocations[2].from;
+    const u32 coefficients = relocations[3].from;
+    const u32 dsp_configuration = relocations[4].from;
+
+    const u16 first = start.Word(counter_address);
+    const u16 second = start.Word(counter_address + RegionStride);
+    const u16 newest = static_cast<s16>(first - second) > 0 ? first : second;
+    const u16 next = static_cast<u16>(newest + 1);
+    const u32 newest_region = newest % 2;
+
+    const auto word = [this](u32 address) {
+        u16 value;
+        std::memcpy(&value, impl->GetDspDataPointer(address * 2), sizeof(u16));
+        return value;
+    };
+    const auto set_word = [this](u32 address, u16 value) {
+        std::memcpy(impl->GetDspDataPointer(address * 2), &value, sizeof(u16));
+    };
+    // The words the firmware keeps for itself, all but the shared structures
+    std::vector<bool> shared(DataWords, false);
+    for (u32 region = 0; region < 2; ++region) {
+        for (const auto& r : relocations) {
+            std::fill_n(shared.begin() + region * RegionStride + r.from, r.size, true);
+        }
+    }
+    // The firmware keeps the addresses of the buffers it plays as words high first.
+    for (u32 address = 0; address + 1 < DataWords; ++address) {
+        if (shared[address] || shared[address + 1]) {
+            continue;
+        }
+        const u32 value = (static_cast<u32>(start.Word(address)) << 16) | start.Word(address + 1);
+        if (value >= Memory::FCRAM_PADDR && value < Memory::FCRAM_PADDR + Memory::FCRAM_N3DS_SIZE) {
+            state.fcram_addresses.push_back(value);
+        }
+    }
+    std::sort(state.fcram_addresses.begin(), state.fcram_addresses.end());
+    state.fcram_addresses.erase(
+        std::unique(state.fcram_addresses.begin(), state.fcram_addresses.end()),
+        state.fcram_addresses.end());
+    const auto own_words = [&] {
+        std::vector<u16> words;
+        words.reserve(DataWords);
+        for (u32 address = 0; address < DataWords; ++address) {
+            if (!shared[address]) {
+                words.push_back(word(address));
+            }
+        }
+        return words;
+    };
+    // The firmware takes its next frame from the region it did not read last, the application's
+    // next frame or its newest one when the firmware has not taken that yet.
+    const auto run_frame = [&](const std::function<void()>& write) {
+        impl->RestoreSnapshot(start);
+        set_word(counter_address + (next % 2) * RegionStride, next);
+        write();
+        impl->SetSemaphore(frame_semaphore);
+        for (int i = 0; i < Impl::FrameSlices; ++i) {
+            impl->RunTeakraSlice();
+        }
+        return own_words();
+    };
+
+    // Which region that is: a source's sync count, different in each region, comes back in the
+    // status of the one read.
+    using C = Configuration;
+    constexpr u32 ConfigurationWords = sizeof(C) / 2;
+    constexpr u32 StatusWords = sizeof(HLE::SourceStatus::Status) / 2;
+    constexpr u32 MarkedSource = HLE::num_sources - 1;
+    constexpr std::array<u16, 2> Marks{0xA5C3, 0x5A3C};
+    const u32 marked = configurations + MarkedSource * ConfigurationWords;
+    const u32 marked_sync = marked + static_cast<u32>(offsetof(C, sync_count) / 2);
+    const u32 marked_status = statuses + MarkedSource * StatusWords +
+                              static_cast<u32>(offsetof(HLE::SourceStatus::Status, sync_count) / 2);
+    std::optional<u32> read_region;
+    run_frame([&] {
+        for (u32 region = 0; region < 2; ++region) {
+            set_word(marked_sync + region * RegionStride, Marks[region]);
+            const u32 flags = marked + region * RegionStride + 1;
+            set_word(flags,
+                     word(flags) | static_cast<u16>(decltype(C::sync_count_dirty)::mask >> 16));
+        }
+    });
+    for (u32 region = 0; region < 2 && !read_region; ++region) {
+        const u16 sync = word(marked_status + region * RegionStride);
+        for (u32 mark = 0; mark < 2; ++mark) {
+            if (sync == Marks[mark]) {
+                read_region = mark;
+            }
+        }
+    }
+    const u32 next_region = read_region.value_or(next % 2);
+    const std::vector<u16> baseline = run_frame([] {});
+
+    // A setting: its words, and its dirty flags in a 32-bit word, both from region 0's address.
+    // Some settings have a second word of flags, all set.
+    struct Setting {
+        u32 address;
+        u32 words;
+        u32 dirty_address;
+        u32 dirty_mask;
+        u32 flags_address = 0;
+        u16 flags = 0;
+    };
+    const auto offset = [](std::size_t bytes) { return static_cast<u32>(bytes / 2); };
+    constexpr u32 DelayWords = sizeof(DspConfiguration::DelayEffect) / 2;
+    std::vector<std::vector<Setting>> owners;
+    for (u32 i = 0; i < HLE::num_sources; ++i) {
+        const u32 base = configurations + i * ConfigurationWords;
+        const u32 gain = base + offset(offsetof(C, gain));
+        owners.push_back({
+            {gain, 8, base, decltype(C::gain_0_dirty)::mask},
+            {gain + 8, 8, base, decltype(C::gain_1_dirty)::mask},
+            {gain + 16, 8, base, decltype(C::gain_2_dirty)::mask},
+            {base + offset(offsetof(C, rate_multiplier)), 2, base,
+             decltype(C::rate_multiplier_dirty)::mask},
+            {base + offset(offsetof(C, interpolation_mode)), 1, base,
+             decltype(C::interpolation_dirty)::mask},
+            {base + offset(offsetof(C, filters_enabled)), 1, base,
+             decltype(C::filters_enabled_dirty)::mask},
+            {base + offset(offsetof(C, simple_filter)), 2, base,
+             decltype(C::simple_filter_dirty)::mask},
+            {base + offset(offsetof(C, biquad_filter)), 5, base,
+             decltype(C::biquad_filter_dirty)::mask},
+            {base + offset(offsetof(C, flags1_raw)), 1, base,
+             decltype(C::format_dirty)::mask | decltype(C::mono_or_stereo_dirty)::mask},
+            {coefficients + i * 16, 16, base, decltype(C::adpcm_coefficients_dirty)::mask},
+        });
+    }
+    {
+        using D = DspConfiguration;
+        const u32 base = dsp_configuration;
+        const u32 aux_return = base + offset(offsetof(D, aux_return_volume));
+        const u32 aux_bus = base + offset(offsetof(D, aux_bus_enable));
+        const u32 delay = base + offset(offsetof(D, delay_effect));
+        owners.push_back({
+            {base + offset(offsetof(D, master_volume)), 2, base,
+             decltype(D::master_volume_dirty)::mask},
+            {aux_return, 2, base, decltype(D::aux_return_volume_0_dirty)::mask},
+            {aux_return + 2, 2, base, decltype(D::aux_return_volume_1_dirty)::mask},
+            {base + offset(offsetof(D, output_format)), 1, base,
+             decltype(D::output_format_dirty)::mask},
+            {aux_bus, 1, base, decltype(D::aux_bus_enable_0_dirty)::mask},
+            {aux_bus + 1, 1, base, decltype(D::aux_bus_enable_1_dirty)::mask},
+            {delay + 1, DelayWords - 1, base, decltype(D::delay_effect_0_dirty)::mask, delay, 0x7},
+            {delay + DelayWords + 1, DelayWords - 1, base, decltype(D::delay_effect_1_dirty)::mask,
+             delay + DelayWords, 0x7},
+        });
+    }
+
+    // The current settings start as the region the application wrote last, and take the other
+    // region's value where the firmware has that one.
+    std::vector<u16> resolved(RegionEnd - RegionStart);
+    for (u32 address = RegionStart; address < RegionEnd; ++address) {
+        resolved[address - RegionStart] = start.Word(address + newest_region * RegionStride);
+    }
+    const auto value = [&](const Setting& setting, u32 region) {
+        std::vector<u16> words(setting.words);
+        for (u32 k = 0; k < setting.words; ++k) {
+            words[k] = start.Word(setting.address + region * RegionStride + k);
+        }
+        return words;
+    };
+    const auto choose = [&](const Setting& setting, u32 region) {
+        const auto words = value(setting, region);
+        std::copy(words.begin(), words.end(), resolved.begin() + (setting.address - RegionStart));
+    };
+    const auto dirty = [&](const Setting& setting, u32 region) {
+        const u32 address = setting.dirty_address + region * RegionStride;
+        const u32 flags = start.Word(address) | (static_cast<u32>(start.Word(address + 1)) << 16);
+        return (flags & setting.dirty_mask) != 0;
+    };
+    const auto write = [&](const Setting& setting, u32 region) {
+        const auto words = value(setting, region);
+        const u32 to = setting.address + next_region * RegionStride;
+        for (u32 k = 0; k < setting.words; ++k) {
+            set_word(to + k, words[k]);
+        }
+        const u32 flags = setting.dirty_address + next_region * RegionStride;
+        set_word(flags, word(flags) | static_cast<u16>(setting.dirty_mask));
+        set_word(flags + 1, word(flags + 1) | static_cast<u16>(setting.dirty_mask >> 16));
+        if (setting.flags_address) {
+            const u32 more = setting.flags_address + next_region * RegionStride;
+            set_word(more, word(more) | setting.flags);
+        }
+    };
+    std::size_t asked = 0;
+    std::size_t guessed = 0;
+    const auto differences = [&](const std::vector<const Setting*>& settings, u32 region) {
+        ++asked;
+        const auto words = run_frame([&] {
+            for (const Setting* setting : settings) {
+                write(*setting, region);
+            }
+        });
+        std::size_t count = 0;
+        for (std::size_t i = 0; i < words.size(); ++i) {
+            count += words[i] != baseline[i];
+        }
+        return count;
+    };
+    const u32 other_region = 1 - newest_region;
+    for (const auto& settings : owners) {
+        std::vector<const Setting*> open;
+        for (const auto& setting : settings) {
+            if (value(setting, 0) == value(setting, 1)) {
+                continue;
+            }
+            // A value the firmware has not taken yet is the current one.
+            if (dirty(setting, newest_region) || dirty(setting, other_region)) {
+                choose(setting, dirty(setting, newest_region) ? newest_region : other_region);
+                continue;
+            }
+            open.push_back(&setting);
+        }
+        if (open.empty()) {
+            continue;
+        }
+        if (!read_region) {
+            guessed += open.size();
+            continue;
+        }
+        // Any write with its dirty flag changes a few words of what the firmware keeps, a value
+        // other than the one it has changes more.
+        for (const Setting* setting : open) {
+            const std::size_t newest_changes = differences({setting}, newest_region);
+            const std::size_t other_changes = differences({setting}, other_region);
+            if (other_changes < newest_changes) {
+                choose(*setting, other_region);
+            }
+            guessed += other_changes == newest_changes;
+        }
+    }
+    LOG_INFO(Audio_DSP,
+             "Asked the DSP {} times for settings the regions differ on, {} guessed, in {} ms",
+             asked, guessed,
+             std::chrono::duration_cast<std::chrono::milliseconds>(
+                 std::chrono::steady_clock::now() - began)
+                 .count());
+
+    state.started = true;
+    const auto read = [&](u32 address, void* out, std::size_t bytes) {
+        std::memcpy(out, resolved.data() + (address - RegionStart), bytes);
+    };
+    for (u32 i = 0; i < HLE::num_sources; ++i) {
+        read(configurations + i * ConfigurationWords, &state.configurations[i],
+             sizeof(Configuration));
+        read(coefficients + i * 16, state.adpcm_coefficients[i].data(),
+             sizeof(state.adpcm_coefficients[i]));
+        // The status of the frame the firmware took last is in the region it reads next.
+        std::memcpy(&state.statuses[i],
+                    start.memory.data() + Impl::DspDataOffset +
+                        (statuses + next_region * RegionStride) * 2 +
+                        i * sizeof(HLE::SourceStatus::Status),
+                    sizeof(HLE::SourceStatus::Status));
+    }
+    read(dsp_configuration, &state.dsp_configuration, sizeof(DspConfiguration));
+    for (u32 region = 0; region < 2; ++region) {
+        state.regions[region].assign((RegionEnd - RegionStart) * 2, 0);
+        for (const auto& r : relocations) {
+            std::memcpy(state.regions[region].data() + (r.to - RegionStart) * 2,
+                        start.memory.data() + Impl::DspDataOffset +
+                            (r.from + region * RegionStride) * 2,
+                        r.size * 2);
+        }
+    }
+    return std::make_pair(std::move(state), std::move(relocations));
+}
+
 template <class Archive>
 void DspLle::serialize(Archive& ar, const unsigned int) {
     ar& boost::serialization::base_object<DspInterface>(*this);
@@ -1046,8 +1454,12 @@ DspLle::DspLle(Core::System& system, Memory::MemorySystem& memory, Core::Timing&
         std::memcpy(memory.GetFCRAMPointer(address - Memory::FCRAM_PADDR), &value, sizeof(u32));
     };
     impl->teakra.SetAHBMCallback(ahbm);
-    impl->teakra.SetAudioCallback(
-        [this](std::array<s16, 2> sample) { OutputSample(impl->ShapeTakeOver(sample)); });
+    impl->teakra.SetAudioCallback([this](std::array<s16, 2> sample) {
+        // What a replay plays is not heard
+        if (!impl->replaying) {
+            OutputSample(impl->ShapeTakeOver(sample));
+        }
+    });
 }
 DspLle::~DspLle() = default;
 
