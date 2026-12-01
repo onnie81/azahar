@@ -293,6 +293,10 @@ void Handle::Destroy() {
         device.destroyFramebuffer(framebuffer);
         framebuffer = VK_NULL_HANDLE;
     }
+    if (seed_framebuffer) {
+        device.destroyFramebuffer(seed_framebuffer);
+        seed_framebuffer = VK_NULL_HANDLE;
+    }
 
     if (allocation) {
         vmaDestroyImage(instance.GetAllocator(), image, allocation);
@@ -503,6 +507,7 @@ bool TextureRuntime::Relayout(std::span<const VideoCore::RelayoutSource<Surface>
 
 bool TextureRuntime::Reinterpret(Surface& source, Surface& dest,
                                  const VideoCore::TextureCopy& copy) {
+    dest.msaa_stale = true;
     const PixelFormat src_format = source.pixel_format;
     const PixelFormat dst_format = dest.pixel_format;
     ASSERT_MSG(src_format != dst_format, "Reinterpretation with the same format is invalid");
@@ -603,6 +608,14 @@ bool TextureRuntime::ClearTexture(Surface& surface, const VideoCore::TextureClea
 
 void TextureRuntime::ClearTextureWithRenderpass(Surface& surface,
                                                 const VideoCore::TextureClear& clear) {
+    const bool full_clear =
+        clear.texture_level == 0 && clear.texture_rect == surface.GetScaledRect();
+    if (full_clear) {
+        surface.msaa_stale = false;
+    } else if (surface.GetSampleCount() > 1 && surface.msaa_stale) {
+        // Partial MSAA clear loads and resolves the un-cleared border, so seed stale samples first
+        SeedMultisampled(surface);
+    }
     const bool is_color = surface.type != VideoCore::SurfaceType::Depth &&
                           surface.type != VideoCore::SurfaceType::DepthStencil;
 
@@ -692,6 +705,7 @@ void TextureRuntime::ClearTextureWithRenderpass(Surface& surface,
 bool TextureRuntime::CopyTextures(Surface& source, Surface& dest,
                                   std::span<const VideoCore::TextureCopy> copies) {
     renderpass_cache.EndRendering();
+    dest.msaa_stale = true;
 
     const RecordParams params = {
         .aspect = source.Aspect(),
@@ -793,6 +807,7 @@ bool TextureRuntime::CopyTextures(Surface& source, Surface& dest,
 
 bool TextureRuntime::BlitTextures(Surface& source, Surface& dest,
                                   const VideoCore::TextureBlit& blit) {
+    dest.msaa_stale = true;
     const bool is_depth_stencil = source.type == VideoCore::SurfaceType::DepthStencil;
     const auto& depth_traits = instance.GetTraits(source.pixel_format);
     if (is_depth_stencil && !depth_traits.blit_support) {
@@ -1094,6 +1109,7 @@ Surface::Surface(TextureRuntime& runtime_, const VideoCore::SurfaceBase& surface
 void Surface::Upload(const VideoCore::BufferTextureCopy& upload,
                      const VideoCore::StagingData& staging, bool unpacked, bool commit) {
     runtime.renderpass_cache.EndRendering();
+    msaa_stale = true;
 
     const RecordParams params = {
         .aspect = Aspect(),
@@ -1184,6 +1200,7 @@ void Surface::Upload(const VideoCore::BufferTextureCopy& upload,
 }
 
 void Surface::UploadCustom(const VideoCore::Material* material, u32 level) {
+    msaa_stale = true;
     const u32 width = material->width;
     const u32 height = material->height;
     const auto color = material->textures[0];
@@ -1408,6 +1425,7 @@ void Surface::ScaleUp(u32 new_scale, u8 new_sample_count) {
 
     if ((res_scale_modified || sample_count != new_sample_count) && new_sample_count > 1) {
         sample_count = new_sample_count;
+        msaa_stale = true;
         handles[Type::MultiSampled].Create(
             GetScaledWidth(), GetScaledHeight(), levels, texture_type, traits.native,
             vk::SampleCountFlagBits(sample_count), traits.usage, flags, traits.aspect, false,
@@ -1692,6 +1710,22 @@ vk::Framebuffer Surface::Framebuffer(Type type) noexcept {
     };
     handle.framebuffer = instance.GetDevice().createFramebuffer(framebuffer_info);
     return handle.framebuffer;
+}
+
+vk::Framebuffer Surface::SeedFramebuffer(vk::RenderPass render_pass) noexcept {
+    auto& handle = handles[Type::MultiSampled];
+    if (!handle.seed_framebuffer) {
+        const vk::ImageView view = ImageView(ViewType::Mip0, Type::MultiSampled);
+        handle.seed_framebuffer = instance.GetDevice().createFramebuffer({
+            .renderPass = render_pass,
+            .attachmentCount = 1,
+            .pAttachments = &view,
+            .width = handle.width,
+            .height = handle.height,
+            .layers = handle.layers,
+        });
+    }
+    return handle.seed_framebuffer;
 }
 
 void Surface::BlitScale(const VideoCore::TextureBlit& blit, bool up_scale) {
