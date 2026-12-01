@@ -378,4 +378,80 @@ DspStatus Mixers::GetCurrentStatus() const {
     return status;
 }
 
+void Mixers::WriteConfig(DspConfiguration& config, const DspConfiguration& other) const {
+    // What the mixers do not keep the application usually sets once, in one region: the value of
+    // the other region is taken where this one has none.
+    const auto keep = [&config, &other](auto& field, const auto& other_field, u32 dirty) {
+        if ((config.dirty_raw & dirty) == 0) {
+            if (field == 0) {
+                field = other_field;
+            }
+            config.dirty_raw = config.dirty_raw | dirty;
+        }
+    };
+    keep(config.output_buffer_count, other.output_buffer_count,
+         decltype(config.output_buffer_count_dirty)::mask);
+    keep(config.surround_speaker_position, other.surround_speaker_position,
+         decltype(config.surround_speaker_position_dirty)::mask);
+    if (!config.sync_mode_dirty) {
+        if (config.sync_mode == 0) {
+            config.sync_mode = other.sync_mode;
+        }
+        config.sync_mode_dirty.Assign(1);
+    }
+
+    // What the application changed and was not taken yet stays.
+    const auto write = [&config](auto& field, auto value, u32 dirty) {
+        if ((config.dirty_raw & dirty) == 0) {
+            field = value;
+            config.dirty_raw = config.dirty_raw | dirty;
+        }
+    };
+    using D = DspConfiguration;
+    write(config.master_volume, static_cast<float>(state.master_volume) / 32768.0f,
+          decltype(D::master_volume_dirty)::mask);
+    write(config.aux_return_volume[0], static_cast<float>(state.aux_return_volume[0]) / 32768.0f,
+          decltype(D::aux_return_volume_0_dirty)::mask);
+    write(config.aux_return_volume[1], static_cast<float>(state.aux_return_volume[1]) / 32768.0f,
+          decltype(D::aux_return_volume_1_dirty)::mask);
+    write(config.output_format, state.output_format, decltype(D::output_format_dirty)::mask);
+    write(config.clipping_mode, static_cast<u16>(state.soft_clip ? 1 : 0),
+          decltype(D::clipping_mode_dirty)::mask);
+    write(config.rear_ratio, static_cast<u16>(state.rear_ratio), decltype(D::rear_ratio_dirty)::mask);
+    write(config.headphones_connected, state.headphones_connected,
+          decltype(D::headphones_connected_dirty)::mask);
+    write(config.surround_depth, state.surround.GetDepth(), decltype(D::surround_depth_dirty)::mask);
+    for (std::size_t i = 0; i < 2; ++i) {
+        write(config.aux_front_bypass[i], static_cast<u16>(state.aux_front_bypass[i] ? 1 : 0),
+              1u << (config.aux_front_bypass_0_dirty.position + i));
+        write(config.aux_bus_enable[i], static_cast<u16>(state.aux_bus_enable[i] ? 1 : 0),
+              1u << (config.aux_bus_enable_0_dirty.position + i));
+
+        // The work buffers the effects use are the application's, from either region.
+        const u32 delay_dirty = 1u << (config.delay_effect_0_dirty.position + i);
+        if ((config.dirty_raw & delay_dirty) == 0) {
+            auto& delay = config.delay_effect[i];
+            state.delay_effect[i].WriteConfig(delay);
+            if (delay.enable && delay.work_buffer_address == 0) {
+                delay.work_buffer_address = other.delay_effect[i].work_buffer_address;
+            }
+            config.dirty_raw = config.dirty_raw | delay_dirty;
+        }
+        const u32 reverb_dirty = 1u << (config.reverb_effect_0_dirty.position + i);
+        if ((config.dirty_raw & reverb_dirty) == 0) {
+            auto& reverb = config.reverb_effect[i];
+            state.reverb_effect[i].WriteConfig(reverb);
+            if (reverb.enable && reverb.pre_delay_buffer_address == 0) {
+                const auto& o = other.reverb_effect[i];
+                reverb.early_delay_buffer_address = o.early_delay_buffer_address;
+                reverb.pre_delay_buffer_address = o.pre_delay_buffer_address;
+                reverb.comb_buffer_address[0] = o.comb_buffer_address[0];
+                reverb.comb_buffer_address[1] = o.comb_buffer_address[1];
+                reverb.all_pass_buffer_address = o.all_pass_buffer_address;
+            }
+            config.dirty_raw = config.dirty_raw | reverb_dirty;
+        }
+    }
+}
+
 } // namespace AudioCore::HLE

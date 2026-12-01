@@ -242,4 +242,36 @@ void ReverbEffect::ProcessFrame(QuadFrame32& frame) {
     all_pass.Advance();
 }
 
+void DelayEffect::WriteConfig(DspConfiguration::DelayEffect& config) const {
+    config.enable = enabled ? 1 : 0;
+    config.outputs = channels;
+    config.frame_count = line.FrameCount();
+    config.g = g;
+    config.a = a;
+    config.b = b;
+    config.enable_dirty.Assign(1);
+    config.work_buffer_address_dirty.Assign(1);
+    config.other_dirty.Assign(1);
+}
+
+void ReverbEffect::WriteConfig(DspConfiguration::ReverbEffect& config) const {
+    config.enable = enabled ? 1 : 0;
+    config.outputs = channels;
+    config.early_delay_frame_count = early_delay.FrameCount();
+    config.pre_delay_frame_count = pre_delay.FrameCount();
+    config.comb_frame_count[0] = comb[0].FrameCount();
+    config.comb_frame_count[1] = comb[1].FrameCount();
+    config.all_pass_frame_count = all_pass.FrameCount();
+    config.early_g = early_g;
+    config.fused_g = fused_g;
+    config.all_pass_coef = all_pass_coef;
+    config.comb_coef[0] = comb_coef[0];
+    config.comb_coef[1] = comb_coef[1];
+    config.a = a;
+    config.b = b;
+    config.enable_dirty.Assign(1);
+    config.work_buffer_address_dirty.Assign(1);
+    config.other_dirty.Assign(1);
+}
+
 } // namespace AudioCore::HLE
