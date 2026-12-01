@@ -92,6 +92,11 @@ class InputOverlay(context: Context?, attrs: AttributeSet?) :
         overlayJoysticks.forEach { it.draw(canvas) }
     }
 
+    /// Where the shown controls are, in this view's coordinates
+    fun controlBounds(): List<Rect> =
+        overlayButtons.map { it.bounds } + overlayDpads.map { it.bounds } +
+            overlayJoysticks.map { it.bounds }
+
     private fun swapScreen() {
         val isEnabled = !EmulationMenuSettings.swapScreens
         EmulationMenuSettings.swapScreens = isEnabled

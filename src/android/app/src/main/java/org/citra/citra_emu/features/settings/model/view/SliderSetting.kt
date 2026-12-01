@@ -26,6 +26,7 @@ class SliderSetting(
     override var isEnabled: Boolean = true,
     private val getValue: (() -> Float)? = null,
     private val setValue: ((Float) -> Unit)? = null,
+    private val valueText: ((Float) -> String)? = null,
     @StringRes override var disabledMessage: Int =
         R.string.setting_disabled_description_incompatible_setting
 ) : SettingsItem(setting, titleId, descriptionId) {
@@ -76,6 +77,9 @@ class SliderSetting(
                 else -> ""
             }
         } ?: defaultValue?.toString() ?: ""
+
+    val displayText: String
+        get() = valueText?.invoke(selectedFloat) ?: "$valueAsString$units"
 
     fun setSelectedValue(selection: Int): AbstractSetting<Int> {
         @Suppress("UNCHECKED_CAST")
