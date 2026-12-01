@@ -68,9 +68,17 @@ public:
 
     void ResolveTexture(Surface& surface);
 
+    /// Writes every sample of the multisampled image of surface from its single sampled image
+    void SeedMultisampled(Surface& surface);
+
 private:
     vk::Pipeline MakeComputePipeline(vk::ShaderModule shader, vk::PipelineLayout layout);
     vk::Pipeline MakeDepthStencilBlitPipeline();
+
+    enum class SeedKind : u32 { Color, Depth, DepthStencil, StencilBit };
+    vk::RenderPass SeedRenderPass(vk::Format format, u32 samples, bool color, bool clear_stencil);
+    vk::Pipeline SeedPipeline(SeedKind kind, vk::Format format, u32 samples,
+                              vk::RenderPass render_pass);
     vk::Pipeline MakeFilterPipeline(
         vk::ShaderModule fragment_shader, vk::PipelineLayout layout,
         VideoCore::PixelFormat color_format = VideoCore::PixelFormat::RGBA8);
@@ -149,6 +157,10 @@ private:
 
     /// Cache of texture filter pipelines (keyed by shader+layout+format hash)
     std::unordered_map<std::uint64_t, vk::Pipeline> filter_pipeline_cache;
+
+    std::array<vk::ShaderModule, 4> seed_frags{};
+    std::unordered_map<u64, vk::RenderPass> seed_renderpasses;
+    std::unordered_map<u64, vk::Pipeline> seed_pipelines;
 };
 
 } // namespace Vulkan
