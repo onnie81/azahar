@@ -104,27 +104,6 @@ union DirtyRegs {
         return texenv & TexEnvMask;
     }
 
-    bool CheckLightingLutScale() const {
-        // Checks if GPUREG_LIGHTING_LUTINPUT_SCALE is dirty
-        static constexpr u64 LutScaleMask = M(lighting.lut_scale);
-        return light_lut & LutScaleMask;
-    }
-
-    bool CheckTevScale() const {
-        // Checks if any GPUREG_TEXENVi_SCALE reg is dirty
-        static constexpr u64 TevScaleMask =
-            M(texturing.tev_stage0.scales_raw) | M(texturing.tev_stage1.scales_raw) |
-            M(texturing.tev_stage2.scales_raw) | M(texturing.tev_stage3.scales_raw) |
-            M(texturing.tev_stage4.scales_raw) | M(texturing.tev_stage5.scales_raw);
-        return texenv & TevScaleMask;
-    }
-
-    bool CheckLightingConfig() const {
-        // Checks if GPUREG_LIGHTING_CONFIG1 is dirty
-        static constexpr u64 LightingConfigMask = M(lighting.config1);
-        return light_lut & LightingConfigMask;
-    }
-
     bool CheckLightingAmbient() const {
         // Checks if GPUREG_LIGHTING_AMBIENT is dirty
         static constexpr u64 LightingMask = M(lighting.global_ambient);

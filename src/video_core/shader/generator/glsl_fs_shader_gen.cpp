@@ -36,9 +36,13 @@ static bool IsPassThroughTevStage(const Pica::TexturingRegs::TevStageConfig& sta
             stage.GetColorMultiplier() == 1 && stage.GetAlphaMultiplier() == 1);
 }
 
-/// Scale of a lighting LUT (0 to 6 for d0, d1, sp, fr, rr, rg, rb), from the uniforms
-static std::string LutScale(u32 lut) {
-    return fmt::format("lighting_lut_scale[{}].{}", lut / 4, "xyzw"[lut % 4]);
+/// Scales a lighting LUT lookup by its compile-time constant scale (omitting * 1.0)
+static std::string ScaledLutValue(const LutConfig& lut_config, const std::string& value) {
+    const f32 scale = lut_config.GetScale();
+    if (scale == 1.0f) {
+        return value;
+    }
+    return fmt::format("({:#} * {})", scale, value);
 }
 
 // High precision may or may not be supported in GLES3. If it isn't, use medium precision instead.
@@ -71,8 +75,6 @@ struct LightSrc {
     vec3 spot_direction;
     float dist_atten_bias;
     float dist_atten_scale;
-    int dist_atten_enable;
-    int spot_atten_enable;
 };
 layout (binding = 2, std140) uniform fs_data {
     int framebuffer_scale;
@@ -105,8 +107,6 @@ layout (binding = 2, std140) uniform fs_data {
     vec3 tex_lod_bias;
     vec4 tex_border_color[3];
     vec4 blend_color;
-    vec4 lighting_lut_scale[2];
-    vec4 tev_scale[3];
 };
 )";
 
@@ -476,12 +476,18 @@ void FragmentModule::WriteTevStage(u32 index) {
             out += ");\n";
         }
 
-        const char* const scale_components = index % 2 == 0 ? "xy" : "zw";
+        const u32 color_mult = stage.GetColorMultiplier();
+        const u32 alpha_mult = stage.GetAlphaMultiplier();
+        const std::string color_expr =
+            color_mult == 1 ? fmt::format("color_output_{}", index)
+                            : fmt::format("color_output_{} * {}.0", index, color_mult);
+        const std::string alpha_expr =
+            alpha_mult == 1 ? fmt::format("alpha_output_{}", index)
+                            : fmt::format("alpha_output_{} * {}.0", index, alpha_mult);
         out += fmt::format("combiner_output = vec4("
-                           "clamp(color_output_{} * tev_scale[{}].{}, vec3(0.0), vec3(1.0)), "
-                           "clamp(alpha_output_{} * tev_scale[{}].{}, 0.0, 1.0));\n",
-                           index, index / 2, scale_components[0], index, index / 2,
-                           scale_components[1]);
+                           "clamp({}, vec3(0.0), vec3(1.0)), "
+                           "clamp({}, 0.0, 1.0));\n",
+                           color_expr, alpha_expr);
     }
 
     out += "combiner_buffer = next_combiner_buffer;\n";
@@ -672,23 +678,24 @@ void FragmentModule::WriteLighting() {
 
         // If enabled, compute spot light attenuation value
         std::string spot_atten = "1.0";
-        if (LightingRegs::IsLightingSamplerSupported(
+        if (light_config.spot_atten_enable &&
+            LightingRegs::IsLightingSamplerSupported(
                 lighting.config, LightingRegs::LightingSampler::SpotlightAttenuation)) {
             const std::string value =
                 get_lut_value(LightingRegs::SpotlightAttenuationSampler(light_config.num),
                               light_config.num, lighting.lut_sp.type, lighting.lut_sp.abs_input);
-            spot_atten = fmt::format("({}.spot_atten_enable != 0 ? {} * {} : 1.0)", light_src,
-                                     LutScale(2), value);
+            spot_atten = ScaledLutValue(lighting.lut_sp, value);
         }
 
         // If enabled, compute distance attenuation value
-        const std::string index = fmt::format("clamp({}.dist_atten_scale * light_distance "
-                                              "+ {}.dist_atten_bias, 0.0, 1.0)",
-                                              light_src, light_src, light_src);
-        const auto sampler = LightingRegs::DistanceAttenuationSampler(light_config.num);
-        const std::string dist_atten =
-            fmt::format("({}.dist_atten_enable != 0 ? LookupLightingLUTUnsigned({}, {}) : 1.0)",
-                        light_src, sampler, index);
+        std::string dist_atten = "1.0";
+        if (light_config.dist_atten_enable) {
+            const std::string index = fmt::format("clamp({}.dist_atten_scale * light_distance "
+                                                  "+ {}.dist_atten_bias, 0.0, 1.0)",
+                                                  light_src, light_src, light_src);
+            const auto sampler = LightingRegs::DistanceAttenuationSampler(light_config.num);
+            dist_atten = fmt::format("LookupLightingLUTUnsigned({}, {})", sampler, index);
+        }
 
         if (light_config.geometric_factor_0 || light_config.geometric_factor_1) {
             out += "geo_factor = dot(half_vector, half_vector);\n"
@@ -705,7 +712,7 @@ void FragmentModule::WriteLighting() {
             const std::string value =
                 get_lut_value(LightingRegs::LightingSampler::Distribution0, light_config.num,
                               lighting.lut_d0.type, lighting.lut_d0.abs_input);
-            d0_lut_value = fmt::format("({} * {})", LutScale(0), value);
+            d0_lut_value = ScaledLutValue(lighting.lut_d0, value);
         }
         std::string specular_0 = fmt::format("({} * {}.specular_0)", d0_lut_value, light_src);
         if (light_config.geometric_factor_0) {
@@ -719,7 +726,7 @@ void FragmentModule::WriteLighting() {
             std::string value =
                 get_lut_value(LightingRegs::LightingSampler::ReflectRed, light_config.num,
                               lighting.lut_rr.type, lighting.lut_rr.abs_input);
-            value = fmt::format("({} * {})", LutScale(4), value);
+            value = ScaledLutValue(lighting.lut_rr, value);
             out += fmt::format("refl_value.r = {};\n", value);
         } else {
             out += "refl_value.r = 1.0;\n";
@@ -732,7 +739,7 @@ void FragmentModule::WriteLighting() {
             std::string value =
                 get_lut_value(LightingRegs::LightingSampler::ReflectGreen, light_config.num,
                               lighting.lut_rg.type, lighting.lut_rg.abs_input);
-            value = fmt::format("({} * {})", LutScale(5), value);
+            value = ScaledLutValue(lighting.lut_rg, value);
             out += fmt::format("refl_value.g = {};\n", value);
         } else {
             out += "refl_value.g = refl_value.r;\n";
@@ -745,7 +752,7 @@ void FragmentModule::WriteLighting() {
             std::string value =
                 get_lut_value(LightingRegs::LightingSampler::ReflectBlue, light_config.num,
                               lighting.lut_rb.type, lighting.lut_rb.abs_input);
-            value = fmt::format("({} * {})", LutScale(6), value);
+            value = ScaledLutValue(lighting.lut_rb, value);
             out += fmt::format("refl_value.b = {};\n", value);
         } else {
             out += "refl_value.b = refl_value.r;\n";
@@ -760,7 +767,7 @@ void FragmentModule::WriteLighting() {
             const std::string value =
                 get_lut_value(LightingRegs::LightingSampler::Distribution1, light_config.num,
                               lighting.lut_d1.type, lighting.lut_d1.abs_input);
-            d1_lut_value = fmt::format("({} * {})", LutScale(1), value);
+            d1_lut_value = ScaledLutValue(lighting.lut_d1, value);
         }
         std::string specular_1 =
             fmt::format("({} * refl_value * {}.specular_1)", d1_lut_value, light_src);
@@ -777,7 +784,7 @@ void FragmentModule::WriteLighting() {
             std::string value =
                 get_lut_value(LightingRegs::LightingSampler::Fresnel, light_config.num,
                               lighting.lut_fr.type, lighting.lut_fr.abs_input);
-            value = fmt::format("({} * {})", LutScale(3), value);
+            value = ScaledLutValue(lighting.lut_fr, value);
 
             // Enabled for diffuse lighting alpha component
             if (lighting.enable_primary_alpha) {

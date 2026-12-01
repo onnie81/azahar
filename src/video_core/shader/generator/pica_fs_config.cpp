@@ -194,19 +194,14 @@ u32 TevModifierReads(u32 modifier, bool is_alpha) {
     }
 }
 
-/// A stage that replaces with the previous output, which is skipped when its multipliers are 1
-bool IsPassThroughTevStage(const TevStageConfig& stage, bool consider_multipliers) {
-    bool is_passthrough =
-        stage.color_op == TevOperation::Replace && stage.alpha_op == TevOperation::Replace &&
-        stage.color_source1 == TevSource::Previous && stage.alpha_source1 == TevSource::Previous &&
-        stage.color_modifier1 == TevStageConfig::ColorModifier::SourceColor &&
-        stage.alpha_modifier1 == TevStageConfig::AlphaModifier::SourceAlpha;
-
-    if (consider_multipliers) {
-        is_passthrough =
-            is_passthrough && stage.GetColorMultiplier() == 1 && stage.GetAlphaMultiplier() == 1;
-    }
-    return is_passthrough;
+/// A stage that passes the previous output through unchanged (including 1x multipliers)
+bool IsPassThroughTevStage(const TevStageConfig& stage) {
+    return stage.color_op == TevOperation::Replace && stage.alpha_op == TevOperation::Replace &&
+           stage.color_source1 == TevSource::Previous &&
+           stage.alpha_source1 == TevSource::Previous &&
+           stage.color_modifier1 == TevStageConfig::ColorModifier::SourceColor &&
+           stage.alpha_modifier1 == TevStageConfig::AlphaModifier::SourceAlpha &&
+           stage.GetColorMultiplier() == 1 && stage.GetAlphaMultiplier() == 1;
 }
 
 /// Resets the operands that the combiner does not read.
@@ -232,7 +227,7 @@ void NormalizeTevOperands(TevPart& part, u32 stage_index) {
 TevStageConfig NormalizeTevStage(const TevStageConfig& stage, u32 stage_index, bool color_read,
                                  bool alpha_read) {
     constexpr TevStageConfig pass_through{.sources_raw = 0xF000F};
-    if (IsPassThroughTevStage(stage, true)) {
+    if (IsPassThroughTevStage(stage)) {
         return pass_through;
     }
 
@@ -260,16 +255,11 @@ TevStageConfig NormalizeTevStage(const TevStageConfig& stage, u32 stage_index, b
         normalize(alpha, alpha_read);
     }
 
-    // The multipliers are uniforms. The config only keeps them where they decide whether the
-    // stage passes the previous output through unchanged.
     TevStageConfig result = MakeTevStage(color, alpha);
-    if (!IsPassThroughTevStage(result, false)) {
-        result.scales_raw = 0;
-        return result;
-    }
-    if (IsPassThroughTevStage(result, true)) {
+    if (IsPassThroughTevStage(result)) {
         return pass_through;
     }
+    // GetColorMultiplier()/GetAlphaMultiplier() treat 0 and 3 as 1x; keep one encoding
     if (result.GetColorMultiplier() == 1) {
         result.color_scale.Assign(0);
     }
@@ -285,7 +275,7 @@ struct TevStageReads {
 };
 
 TevStageReads GetTevStageReads(const TevStageConfig& stage, u32 output_read) {
-    if (IsPassThroughTevStage(stage, true)) {
+    if (IsPassThroughTevStage(stage)) {
         return {.previous = output_read};
     }
     TevStageReads reads{};
@@ -440,6 +430,8 @@ LightConfig::LightConfig(const Pica::LightingRegs& regs) {
         lights[light_index].num.Assign(num);
         lights[light_index].directional.Assign(light.config.directional != 0);
         lights[light_index].two_sided_diffuse.Assign(light.config.two_sided_diffuse != 0);
+        lights[light_index].dist_atten_enable.Assign(!regs.IsDistAttenDisabled(num));
+        lights[light_index].spot_atten_enable.Assign(!regs.IsSpotAttenDisabled(num));
         lights[light_index].geometric_factor_0.Assign(light.config.geometric_factor_0 != 0);
         lights[light_index].geometric_factor_1.Assign(light.config.geometric_factor_1 != 0);
         lights[light_index].shadow_enable.Assign(!regs.IsShadowDisabled(num));
@@ -449,45 +441,68 @@ LightConfig::LightConfig(const Pica::LightingRegs& regs) {
     if (lut_d0.enable) {
         lut_d0.abs_input.Assign(regs.abs_lut_input.disable_d0 == 0);
         lut_d0.type.Assign(regs.lut_input.d0.Value());
+        lut_d0.scale.Assign(regs.lut_scale.d0.Value());
     }
 
     lut_d1.enable.Assign(regs.config1.disable_lut_d1 == 0);
     if (lut_d1.enable) {
         lut_d1.abs_input.Assign(regs.abs_lut_input.disable_d1 == 0);
         lut_d1.type.Assign(regs.lut_input.d1.Value());
+        lut_d1.scale.Assign(regs.lut_scale.d1.Value());
     }
 
     // This is a dummy field due to lack of the corresponding register
     lut_sp.enable.Assign(1);
     lut_sp.abs_input.Assign(regs.abs_lut_input.disable_sp == 0);
     lut_sp.type.Assign(regs.lut_input.sp.Value());
+    lut_sp.scale.Assign(regs.lut_scale.sp.Value());
 
     lut_fr.enable.Assign(regs.config1.disable_lut_fr == 0);
     if (lut_fr.enable) {
         lut_fr.abs_input.Assign(regs.abs_lut_input.disable_fr == 0);
         lut_fr.type.Assign(regs.lut_input.fr.Value());
+        lut_fr.scale.Assign(regs.lut_scale.fr.Value());
     }
 
     lut_rr.enable.Assign(regs.config1.disable_lut_rr == 0);
     if (lut_rr.enable) {
         lut_rr.abs_input.Assign(regs.abs_lut_input.disable_rr == 0);
         lut_rr.type.Assign(regs.lut_input.rr.Value());
+        lut_rr.scale.Assign(regs.lut_scale.rr.Value());
     }
 
     lut_rg.enable.Assign(regs.config1.disable_lut_rg == 0);
     if (lut_rg.enable) {
         lut_rg.abs_input.Assign(regs.abs_lut_input.disable_rg == 0);
         lut_rg.type.Assign(regs.lut_input.rg.Value());
+        lut_rg.scale.Assign(regs.lut_scale.rg.Value());
     }
 
     lut_rb.enable.Assign(regs.config1.disable_lut_rb == 0);
     if (lut_rb.enable) {
         lut_rb.abs_input.Assign(regs.abs_lut_input.disable_rb == 0);
         lut_rb.type.Assign(regs.lut_input.rb.Value());
+        lut_rb.scale.Assign(regs.lut_scale.rb.Value());
     }
 }
 
 void LightConfig::Normalize() {
+    // Drop unused spotlight LUT state when no active light uses spotlight attenuation so stale
+    // register values don't create extra shader variants
+    const bool spot_supported = LightingRegs::IsLightingSamplerSupported(
+        config, LightingRegs::LightingSampler::SpotlightAttenuation);
+    bool spot_read = false;
+    for (u32 i = 0; i < src_num; i++) {
+        if (!spot_supported) {
+            lights[i].spot_atten_enable.Assign(0);
+        }
+        spot_read |= lights[i].spot_atten_enable != 0;
+    }
+    if (!spot_read) {
+        lut_sp = {};
+        lut_sp.enable.Assign(1);
+    }
+
     // A light's shadow is only read with shadow_primary or shadow_secondary
     if (!shadow_primary && !shadow_secondary) {
         for (Light& light : lights) {
