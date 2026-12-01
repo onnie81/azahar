@@ -74,6 +74,7 @@ enum class IntSetting(
         480
     ),
     AUDIO_INPUT_TYPE(SettingKeys.input_type(), CitraSettings.SECTION_AUDIO, 0),
+    AUDIO_EMULATION(SettingKeys.audio_emulation(), CitraSettings.SECTION_AUDIO, 0),
     CPU_CLOCK_SPEED(SettingKeys.cpu_clock_percentage(), CitraSettings.SECTION_CORE, 100),
     TEXTURE_FILTER(SettingKeys.texture_filter(), CitraSettings.SECTION_RENDERER, 0),
     TEXTURE_SAMPLING(SettingKeys.texture_sampling(), CitraSettings.SECTION_RENDERER, 0),
@@ -126,7 +127,8 @@ enum class IntSetting(
             INIT_CLOCK,
             GRAPHICS_API,
             ASYNC_SHADERS,
-            AUDIO_INPUT_TYPE
+            AUDIO_INPUT_TYPE,
+            AUDIO_EMULATION
         )
 
         fun from(key: String): IntSetting? = IntSetting.values().firstOrNull { it.key == key }
