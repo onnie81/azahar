@@ -503,6 +503,9 @@ private:
     /// Reschedule the core emulation
     void Reschedule();
 
+    /// Creates the DSP emulation, LLE or HLE
+    void CreateDspCore(bool lle);
+
     /// Registers the bundle being run, if any, and scans the installed titles in AM. Done at boot
     /// and after a savestate load, which creates AM again.
     void LoadAMTitles();
@@ -637,4 +640,4 @@ private:
 
 } // namespace Core
 
-BOOST_CLASS_VERSION(Core::System, 1)
+BOOST_CLASS_VERSION(Core::System, 2)
