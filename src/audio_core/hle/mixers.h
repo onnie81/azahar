@@ -46,6 +46,10 @@ public:
      */
     void WriteConfig(DspConfiguration& config, const DspConfiguration& other) const;
 
+    /// Goes on from the firmware's state block and the effects and surround tables it has
+    void TakeOver(const DspSleepState& sleep_state, const DspConfiguration& configuration,
+                  const SharedMemory& region);
+
 private:
     StereoFrame16 current_frame = {};
 
@@ -94,6 +98,7 @@ private:
     Surround::Filters surround_filters{};
 
     /// INTERNAL: Update our internal state based on the current config.
+    void ApplySleepConfig(const DspSleepConfig& config);
     void ParseConfig(SharedMemory& region);
     /// INTERNAL: Update the surruond settings.
     void ParseSurroundConfig(SharedMemory& region);

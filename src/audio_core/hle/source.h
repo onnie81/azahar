@@ -5,6 +5,7 @@
 #pragma once
 
 #include <array>
+#include <vector>
 #include <boost/serialization/array.hpp>
 #include "audio_core/audio_types.h"
 #include "audio_core/codec.h"
@@ -65,6 +66,10 @@ public:
      * that a DSP that starts afresh with it plays on from here.
      */
     void WriteConfig(SourceConfiguration::Configuration& config, s16_le (&adpcm_coeffs)[16]) const;
+
+    /// Goes on from the firmware's state block and the settings it plays this source with.
+    void TakeOver(const SourceSleepRecord& record, const SourceStatus::Status& status,
+                  const SourceConfiguration::Configuration& configuration);
 
 private:
     const std::size_t source_id;
