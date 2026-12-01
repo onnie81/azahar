@@ -194,6 +194,10 @@ void System::SaveState(u32 slot) const {
     std::memset(header.build_name.data(), 0, sizeof(header.build_name));
     std::memcpy(header.build_name.data(), build_fullname.c_str(),
                 std::min(build_fullname.length(), sizeof(header.build_name) - 1));
+    const std::string build_version = Common::g_build_version;
+    std::memset(header.build_version.data(), 0, sizeof(header.build_version));
+    std::memcpy(header.build_version.data(), build_version.c_str(),
+                std::min(build_version.length(), sizeof(header.build_version) - 1));
 
     if (file.WriteBytes(&header, sizeof(header)) != sizeof(header) ||
         file.WriteBytes(buffer.data(), buffer.size()) != buffer.size()) {
@@ -231,9 +235,12 @@ void System::LoadState(u32 slot) {
         // validate header
         SaveStateInfo info;
         info.slot = slot;
-        if (!ValidateSaveState(header, info, title_id, movie_id) ||
-            info.status == SaveStateInfo::ValidationStatus::BuildMismatch) {
+        if (!ValidateSaveState(header, info, title_id, movie_id)) {
             throw std::runtime_error("Invalid savestate");
+        }
+        if (info.status != SaveStateInfo::ValidationStatus::OK) {
+            LOG_WARNING(Core, "Loading a save state of {} {} in {} {}", info.build_name,
+                        info.build_version, Common::g_build_fullname, Common::g_build_version);
         }
 
         if (file.ReadBytes(buffer.data(), buffer.size()) != buffer.size()) {
@@ -246,7 +253,6 @@ void System::LoadState(u32 slot) {
         std::ios_base::binary};
     decompressed.clear();
 
-    // Deserialize
     iarchive ia{sstream};
     ia&* this;
 }
@@ -306,12 +312,10 @@ bool System::LoadStateBuffer(std::vector<u8> buffer) {
         LOG_ERROR(Core, "Save state isn't for the current game");
         return false;
     }
-    std::string revision = fmt::format("{:02x}", fmt::join(header.revision, ""));
+    const std::string revision = fmt::format("{:02x}", fmt::join(header.revision, ""));
     if (revision != Common::g_scm_rev) {
-        LOG_ERROR(Core,
-                  "Save state file created from a different revision (core: {}, savestate: {})",
-                  Common::g_scm_rev, revision);
-        return false;
+        LOG_WARNING(Core, "Loading a save state of revision {} in revision {}", revision,
+                    Common::g_scm_rev);
     }
 
     std::vector<u8> state(buffer.begin() + sizeof(CSTHeader), buffer.end());
@@ -322,9 +326,13 @@ bool System::LoadStateBuffer(std::vector<u8> buffer) {
         std::ios_base::binary};
     decompressed.clear();
 
-    // Deserialize
-    iarchive ia{sstream};
-    ia&* this;
+    try {
+        iarchive ia{sstream};
+        ia&* this;
+    } catch (const std::exception& e) {
+        LOG_ERROR(Core, "Could not load the save state: {}", e.what());
+        return false;
+    }
 
     return true;
 }
