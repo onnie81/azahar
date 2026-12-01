@@ -808,6 +808,25 @@ SourceStatus::Status Source::GetCurrentStatus() {
     return ret;
 }
 
+void Source::TakeOver(const SourceSleepRecord& record, const SourceStatus::Status& status,
+                      const SourceConfiguration::Configuration& configuration) {
+    using C = SourceConfiguration::Configuration;
+    RestoreSleepState(record, status);
+    state.rate_step = SourceState{}.rate_step;
+    C config = configuration;
+    config.dirty_raw =
+        decltype(C::rate_multiplier_dirty)::mask | decltype(C::gain_0_dirty)::mask |
+        decltype(C::gain_1_dirty)::mask | decltype(C::gain_2_dirty)::mask |
+        decltype(C::filters_enabled_dirty)::mask | decltype(C::simple_filter_dirty)::mask |
+        decltype(C::biquad_filter_dirty)::mask | decltype(C::interpolation_dirty)::mask;
+    if (!(config.rate_multiplier > 0.0f)) {
+        config.rate_multiplier_dirty.Assign(0);
+    }
+    s16_le coeffs[16];
+    std::copy(state.adpcm_coeffs.begin(), state.adpcm_coeffs.end(), coeffs);
+    ParseConfig(config, coeffs);
+}
+
 void Source::WriteConfig(SourceConfiguration::Configuration& config,
                          s16_le (&adpcm_coeffs)[16]) const {
     // The application writes only what it changes, so the configuration may be of long ago. What

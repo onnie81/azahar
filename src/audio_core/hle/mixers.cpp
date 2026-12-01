@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <memory>
 #include "audio_core/hle/common.h"
 #include "audio_core/hle/mixers.h"
 #include "common/logging/log.h"
@@ -66,7 +67,10 @@ void Mixers::RestoreSleepState(const DspSleepState& sleep_state) {
     state.output_format = OutputFormat::Stereo;
     state.headphones_connected = 0;
     state.surround.SetHeadphones(false);
-    const auto& config = sleep_state.config;
+    ApplySleepConfig(sleep_state.config);
+}
+
+void Mixers::ApplySleepConfig(const DspSleepConfig& config) {
     state.master_volume = config.master_volume.value;
     for (std::size_t i = 0; i < 2; i++) {
         state.aux_return_volume[i] = config.aux_return_volume[i].value;
@@ -90,6 +94,49 @@ DspStatus Mixers::Tick(SharedMemory& region, IntermediateMixSamples& aux_samples
     ParseConfig(region);
 
     return GetCurrentStatus();
+}
+
+void Mixers::TakeOver(const DspSleepState& sleep_state, const DspConfiguration& configuration,
+                      const SharedMemory& region) {
+    using D = DspConfiguration;
+    Reset();
+    ApplySleepConfig(sleep_state.config);
+    const auto& config = sleep_state.config;
+    state.output_format = config.output_format;
+    state.headphones_connected = config.headphones_connected;
+    state.surround.SetHeadphones(config.headphones_connected == 1);
+    state.surround.SetDepth(config.surround_depth);
+    state.surround.SetIirEnable(config.surround_iir_enable != 0);
+
+    // The effects are not in the state block, and the surround tables are the ones the application
+    // wrote or had the firmware write back.
+    auto memory = std::make_unique<SharedMemory>(region);
+    D& settings = memory->dsp_configuration;
+    settings = configuration;
+    settings.dirty_raw =
+        decltype(D::delay_effect_0_dirty)::mask | decltype(D::delay_effect_1_dirty)::mask |
+        decltype(D::reverb_effect_0_dirty)::mask | decltype(D::reverb_effect_1_dirty)::mask;
+    for (auto& delay : settings.delay_effect) {
+        delay.dirty_raw = 0x7;
+    }
+    for (auto& reverb : settings.reverb_effect) {
+        reverb.dirty_raw = 0x7;
+    }
+    const auto written = [](const auto& table) {
+        const auto* bytes = reinterpret_cast<const u8*>(&table);
+        return std::any_of(bytes, bytes + sizeof(table), [](u8 b) { return b != 0; });
+    };
+    const auto table = [&](const auto& t, u32 dirty) {
+        if (written(t)) {
+            settings.dirty_raw = settings.dirty_raw | dirty;
+        }
+    };
+    table(memory->surround_special_filter, decltype(D::surround_special_filter_dirty)::mask);
+    table(memory->surround_speaker_fir, decltype(D::surround_speaker_fir_dirty)::mask);
+    table(memory->surround_headphone_fir, decltype(D::surround_headphone_fir_dirty)::mask);
+    table(memory->surround_speaker_iir, decltype(D::surround_speaker_iir_dirty)::mask);
+    table(memory->surround_headphone_iir, decltype(D::surround_headphone_iir_dirty)::mask);
+    ParseConfig(*memory);
 }
 
 void Mixers::ParseConfig(SharedMemory& region) {

@@ -4,11 +4,13 @@
 
 #pragma once
 
+#include <array>
 #include <optional>
 #include <span>
 #include <vector>
 #include <boost/serialization/access.hpp>
 #include "audio_core/dsp_interface.h"
+#include "audio_core/hle/shared_memory.h"
 
 namespace Core {
 class Timing;
@@ -19,6 +21,17 @@ class MemorySystem;
 }
 
 namespace AudioCore {
+
+/// Where the firmware is, for HLE to go on from there: the shared regions moved to where HLE has
+/// the structures, the state block the firmware writes when it goes to sleep, and the settings of
+/// the sources and the mixers the firmware plays with.
+struct DspFirmwareState {
+    bool started = false;
+    std::array<std::vector<u8>, 2> regions;
+    HLE::DspSleepState sleep_state{};
+    std::array<HLE::SourceConfiguration::Configuration, HLE::num_sources> configurations{};
+    HLE::DspConfiguration dsp_configuration{};
+};
 
 class DspLle final : public DspInterface {
 public:
@@ -50,6 +63,15 @@ public:
      */
     std::optional<std::vector<Relocation>> TakeOverFromHle(std::span<const u8> component,
                                                            bool aac_decoder, u16 frame_semaphore);
+
+    /**
+     * Takes from the firmware what HLE needs to go on where it is: the shared regions moved to
+     * HLE's structures, with relocations, and the current settings, which the firmware is asked
+     * for where the two regions disagree. The DSP is left as it was. Returns nothing when the
+     * firmware cannot be read.
+     */
+    std::optional<std::pair<DspFirmwareState, std::vector<Relocation>>> HandOverToHle(
+        std::span<const u8> component, u16 frame_semaphore);
 
     u16 RecvData(u32 register_number) override;
     bool RecvDataIsReady(u32 register_number) const override;
