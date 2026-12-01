@@ -155,6 +155,11 @@ public:
     /// Attempts to reinterpret a rectangle of source to another rectangle of dest
     bool Reinterpret(Surface& source, Surface& dest, const VideoCore::TextureCopy& copy);
 
+    /// Fills the rect of dest from guest memory as the sources hold it over their parts and as
+    /// guest elsewhere, without waiting for the GPU
+    bool Relayout(std::span<const VideoCore::RelayoutSource<Surface>> sources, Surface& dest,
+                  const VideoCore::SurfaceParams& dest_info, std::span<const u8> guest);
+
     /// Fills the rectangle of the texture with the clear value provided
     bool ClearTexture(Surface& surface, const VideoCore::TextureClear& clear);
 
@@ -264,14 +269,15 @@ public:
     }
 
     /// Uploads pixel data in staging to a rectangle region of the surface texture
-    void Upload(const VideoCore::BufferTextureCopy& upload, const VideoCore::StagingData& staging);
+    void Upload(const VideoCore::BufferTextureCopy& upload, const VideoCore::StagingData& staging,
+                bool unpacked = false, bool commit = true);
 
     /// Uploads the custom material to the surface allocation.
     void UploadCustom(const VideoCore::Material* material, u32 level);
 
     /// Downloads pixel data to staging from a rectangle region of the surface texture
     void Download(const VideoCore::BufferTextureCopy& download,
-                  const VideoCore::StagingData& staging);
+                  const VideoCore::StagingData& staging, bool wait = true, bool commit = true);
 
 #ifdef ENABLE_SURFACE_VIEWER
     /// Downloads pixel data of the upscaled texture to staging without scaling it down. The
