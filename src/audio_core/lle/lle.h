@@ -5,6 +5,7 @@
 #pragma once
 
 #include <span>
+#include <boost/serialization/access.hpp>
 #include "audio_core/dsp_interface.h"
 
 namespace Core {
@@ -27,6 +28,8 @@ public:
     /// Whether the DSP JIT is available on this build and host CPU.
     static bool IsJitSupported();
 
+    static constexpr const char* SliceEventName = "DSP slice";
+
     u16 RecvData(u32 register_number) override;
     bool RecvDataIsReady(u32 register_number) const override;
     void SendData(u32 register_number, u16 value) override;
@@ -46,6 +49,10 @@ private:
     Core::System& system;
     struct Impl;
     std::unique_ptr<Impl> impl;
+
+    template <class Archive>
+    void serialize(Archive& ar, const unsigned int);
+    friend class boost::serialization::access;
 };
 
 } // namespace AudioCore
