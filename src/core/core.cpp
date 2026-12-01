@@ -183,10 +183,6 @@ System::ResultStatus System::RunLoop(bool tight_loop) {
             status_details = "Failed to load savestate";
             return ResultStatus::ErrorSavestate;
         }
-        if (info.status == Core::SaveStateInfo::ValidationStatus::BuildMismatch) {
-            status_details = info.build_name;
-            return ResultStatus::ErrorSavestateBuildMismatch;
-        }
         save_state_slot = param;
         save_state_request_time = std::chrono::steady_clock::now();
         save_state_request_status = SaveStateStatus::LOADING;
@@ -877,7 +873,10 @@ void System::Reset() {
         restore_plugin_context = plg_ldr->GetPluginLoaderContext();
     }
 
-    restore_ipc_recorder = std::move(kernel->BackupIPCRecorder());
+    if (kernel) {
+        restore_ipc_recorder = std::move(kernel->BackupIPCRecorder());
+    }
+    save_state_status = SaveStateStatus::NONE;
 
     Shutdown();
 
@@ -987,9 +986,7 @@ void System::DebugUnscheduleAllThreadsFromFrontend(bool unschedule) {
 template <class Archive>
 void System::serialize(Archive& ar, const unsigned int file_version) {
 
-    if (Archive::is_loading::value) {
-        save_state_status = SaveStateStatus::LOADING;
-    } else {
+    if (!Archive::is_loading::value) {
         save_state_status = SaveStateStatus::SAVING;
     }
 
@@ -1007,6 +1004,7 @@ void System::serialize(Archive& ar, const unsigned int file_version) {
     ar & mem_mode;
 
     if (Archive::is_loading::value) {
+        save_state_status = SaveStateStatus::LOADING;
         // When loading, we want to make sure any lingering state gets cleared out before we begin.
         // Shutdown, but persist a few things between loads...
         Shutdown(true);
