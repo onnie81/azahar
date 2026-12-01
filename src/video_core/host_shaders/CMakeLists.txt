@@ -27,6 +27,10 @@ set(SHADER_FILES
     vulkan_present_anaglyph.frag
     vulkan_present_interlaced.frag
     vulkan_blit_depth_stencil.frag
+    vulkan_seed_color.frag
+    vulkan_seed_depth.frag
+    vulkan_seed_depth_stencil.frag
+    vulkan_seed_stencil_bit.frag
     vulkan_cursor.frag
     vulkan_cursor.vert
 )
