@@ -45,6 +45,12 @@ public:
     void LoadComponent(std::span<const u8> buffer) override;
     void UnloadComponent() override;
 
+    /// Whether the application has the DSP on, off or sleeping
+    DspState GetDspState() const;
+
+    /// Writes in the configuration everything the DSP plays, for a DSP that starts afresh
+    void PrepareHandOver();
+
     static constexpr const char* TickEventName = "AudioCore::DspHle::tick_event";
 
 private:

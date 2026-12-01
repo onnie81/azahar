@@ -37,6 +37,7 @@ class MemorySystem;
 
 namespace AudioCore {
 class DspInterface;
+class DspHle;
 }
 
 namespace Core::RPC {
@@ -505,6 +506,12 @@ private:
 
     /// Creates the DSP emulation, LLE or HLE
     void CreateDspCore(bool lle);
+
+    /// Connects the DSP emulation to the audio output
+    void SetUpDspOutput();
+
+    /// Has LLE run the DSP for an application that ran on HLE in a loaded state
+    void HandOverDspToLle(std::unique_ptr<AudioCore::DspHle> hle);
 
     /// Registers the bundle being run, if any, and scans the installed titles in AM. Done at boot
     /// and after a savestate load, which creates AM again.

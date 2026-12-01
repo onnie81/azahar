@@ -54,6 +54,7 @@ public:
     ~Impl();
 
     DspState GetDspState() const;
+    void PrepareHandOver();
 
     u16 RecvData(u32 register_number);
     bool RecvDataIsReady(u32 register_number) const;
@@ -153,6 +154,16 @@ DspHle::Impl::~Impl() {
 
 DspState DspHle::Impl::GetDspState() const {
     return dsp_state;
+}
+
+void DspHle::Impl::PrepareHandOver() {
+    // The DSP reads the region the application wrote last
+    HLE::SharedMemory& region = ReadRegion();
+    for (std::size_t i = 0; i < HLE::num_sources; ++i) {
+        sources[i].WriteConfig(region.source_configurations.config[i],
+                               region.adpcm_coefficients.coeff[i]);
+    }
+    mixers.WriteConfig(region.dsp_configuration, WriteRegion().dsp_configuration);
 }
 
 u16 DspHle::Impl::RecvData(u32 register_number) {
@@ -380,29 +391,11 @@ void DspHle::Impl::WriteU16(DspPipe pipe_number, u16 value) {
 void DspHle::Impl::AudioPipeWriteStructAddresses() {
     // These struct addresses are DSP dram addresses.
     // See also: DSP_DSP::ConvertProcessAddressFromDspDram
-    static const std::array<u16, 15> struct_addresses = {
-        0x8000 + offsetof(HLE::SharedMemory, frame_counter) / 2,
-        0x8000 + offsetof(HLE::SharedMemory, source_configurations) / 2,
-        0x8000 + offsetof(HLE::SharedMemory, source_statuses) / 2,
-        0x8000 + offsetof(HLE::SharedMemory, adpcm_coefficients) / 2,
-        0x8000 + offsetof(HLE::SharedMemory, dsp_configuration) / 2,
-        0x8000 + offsetof(HLE::SharedMemory, dsp_status) / 2,
-        0x8000 + offsetof(HLE::SharedMemory, final_samples) / 2,
-        0x8000 + offsetof(HLE::SharedMemory, intermediate_mix_samples) / 2,
-        0x8000 + offsetof(HLE::SharedMemory, compressor) / 2,
-        0x8000 + offsetof(HLE::SharedMemory, dsp_debug) / 2,
-        0x8000 + offsetof(HLE::SharedMemory, unknown10) / 2,
-        0x8000 + offsetof(HLE::SharedMemory, unknown11) / 2,
-        0x8000 + offsetof(HLE::SharedMemory, unknown12) / 2,
-        0x8000 + offsetof(HLE::SharedMemory, unknown13) / 2,
-        0x8000 + offsetof(HLE::SharedMemory, unknown14) / 2,
-    };
-
     // Begin with a u16 denoting the number of structs.
-    WriteU16(DspPipe::Audio, static_cast<u16>(struct_addresses.size()));
+    WriteU16(DspPipe::Audio, static_cast<u16>(HLE::struct_locations.size()));
     // Then write the struct addresses.
-    for (u16 addr : struct_addresses) {
-        WriteU16(DspPipe::Audio, addr);
+    for (const auto& location : HLE::struct_locations) {
+        WriteU16(DspPipe::Audio, location.address);
     }
     // Signal that we have data on this pipe.
     interrupt_handler(InterruptType::Pipe, DspPipe::Audio);
@@ -547,6 +540,7 @@ void DspHle::SetInterruptHandler(
 };
 
 void DspHle::LoadComponent(std::span<const u8> component_data) {
+    loaded_component.assign(component_data.begin(), component_data.end());
     // HLE doesn't need DSP program. Only log some info here
     LOG_INFO(Service_DSP, "Firmware hash: {:#018x}",
              Common::ComputeHash64<Common::HashAlgo64::CityHash>(component_data.data(),
@@ -560,7 +554,15 @@ void DspHle::LoadComponent(std::span<const u8> component_data) {
 }
 
 void DspHle::UnloadComponent() {
-    // Do nothing
+    loaded_component.clear();
+}
+
+DspState DspHle::GetDspState() const {
+    return impl->GetDspState();
+}
+
+void DspHle::PrepareHandOver() {
+    impl->PrepareHandOver();
 }
 
 } // namespace AudioCore

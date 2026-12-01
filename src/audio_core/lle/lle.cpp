@@ -5,12 +5,14 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cstring>
 #include <deque>
 #include <functional>
 #include <limits>
 #include <mutex>
-#include <thread>
+#include <optional>
 #include <stdexcept>
+#include <thread>
 #include <utility>
 #include <vector>
 #include <boost/serialization/array.hpp>
@@ -18,10 +20,13 @@
 #include <boost/serialization/deque.hpp>
 #include <boost/serialization/vector.hpp>
 #include <teakra/teakra.h>
+#include "audio_core/hle/decoder.h"
+#include "audio_core/hle/shared_memory.h"
 #include "audio_core/lle/lle.h"
 #include "common/archives.h"
 #include "common/assert.h"
 #include "common/bit_field.h"
+#include "common/scope_exit.h"
 #include "common/swap.h"
 #include "common/thread.h"
 #include "core/core.h"
@@ -278,7 +283,39 @@ struct DspLle::Impl final {
     std::deque<PendingInterrupt> pending_interrupts;
     std::function<void(Service::DSP::InterruptType type, DspPipe pipe)> interrupt_handler;
 
+    // While the DSP is started for an application that already started it, its interrupts are
+    // not for the application.
+    std::atomic<bool> replaying = false;
+
+    // After a takeover from HLE the first frames are not right yet: they are silenced, and the
+    // sound fades in after them.
+    static constexpr u32 TakeOverMuteSamples = 2 * samples_per_frame + 16;
+    static constexpr u32 TakeOverFadeSamples = samples_per_frame;
+    std::atomic<u32> takeover_samples = std::numeric_limits<u32>::max();
+
+    std::array<s16, 2> ShapeTakeOver(std::array<s16, 2> sample) {
+        if (replaying) {
+            return {};
+        }
+        const u32 n = takeover_samples;
+        if (n >= TakeOverMuteSamples + TakeOverFadeSamples) {
+            return sample;
+        }
+        takeover_samples = n + 1;
+        if (n < TakeOverMuteSamples) {
+            return {};
+        }
+        const s32 gain = static_cast<s32>(n - TakeOverMuteSamples);
+        for (auto& channel : sample) {
+            channel = static_cast<s16>(channel * gain / static_cast<s32>(TakeOverFadeSamples));
+        }
+        return sample;
+    }
+
     void QueueInterrupt(Service::DSP::InterruptType type, DspPipe pipe) {
+        if (replaying) {
+            return;
+        }
         std::lock_guard lock(interrupt_mutex);
         pending_interrupts.push_back({step_end, type, pipe});
     }
@@ -566,6 +603,127 @@ struct DspLle::Impl final {
         loaded = true;
     }
 
+    // Runs the DSP until a pipe has the bytes asked for, and gives up after a while
+    bool WaitForPipe(u8 pipe, u16 size) {
+        constexpr int MaxSlices = 4096;
+        for (int i = 0; i < MaxSlices && GetPipeReadableSize(pipe) < size; ++i) {
+            RunTeakraSlice();
+        }
+        return GetPipeReadableSize(pipe) >= size;
+    }
+
+    // Sends the initialization request the application sends after loading the component, and
+    // returns the addresses of the shared structures the DSP replies with.
+    std::optional<std::vector<u16>> ReplayInitialize() {
+        ASSERT(replaying);
+        constexpr u8 AudioPipe = static_cast<u8>(DspPipe::Audio);
+        const auto wait_for = [this](u16 size) { return WaitForPipe(AudioPipe, size); };
+        // The application writes the request, then sets a semaphore bit to have the DSP read it.
+        constexpr u16 ApplicationSemaphore = 0x4000;
+        const std::array<u8, 4> initialize{};
+        WritePipe(AudioPipe, initialize);
+        SetSemaphore(ApplicationSemaphore);
+        if (!wait_for(sizeof(u16))) {
+            return std::nullopt;
+        }
+        u16 count;
+        std::memcpy(&count, ReadPipe(AudioPipe, sizeof(u16)).data(), sizeof(u16));
+        const u16 size = static_cast<u16>(count * sizeof(u16));
+        if (count == 0 || !wait_for(size)) {
+            return std::nullopt;
+        }
+        std::vector<u16> addresses(count);
+        std::memcpy(addresses.data(), ReadPipe(AudioPipe, size).data(), size);
+        // Then it sets the bit again, which starts the audio frames.
+        SetSemaphore(ApplicationSemaphore);
+        for (int i = 0; i < 4; ++i) {
+            RunTeakraSlice();
+        }
+        return addresses;
+    }
+
+    // The firmware takes a frame only when its counter follows the last frame it took. Frames with
+    // counters from 4, the first one it takes, are run until one is in the same region as `last`,
+    // and the words that track those counters are then set as if it had taken `last` and the frame
+    // before. `last` is the frame before the one the application wrote last.
+    void ReplayFrameCounter(u16 last, u16 frame_semaphore) {
+        ASSERT(replaying);
+        constexpr u32 FrameCounter = 0xBFFF;
+        constexpr u32 RegionStride = 0x10000;
+        constexpr u32 DataWords = 0x20000;
+        constexpr int FrameSlices = 64;
+        const auto word = [this](u32 address) {
+            u16 value;
+            std::memcpy(&value, GetDspDataPointer(address * 2), sizeof(u16));
+            return value;
+        };
+        const auto shared = [](u32 address) {
+            return (address & 0xFFFF) >= 0x8000 && (address & 0xFFFF) < 0xC000;
+        };
+        std::vector<u16> start(DataWords);
+        for (u32 address = 0; address < DataWords; ++address) {
+            start[address] = word(address);
+        }
+        // For each word, whether it follows the counters so far and its value after each frame
+        std::vector<bool> follows(DataWords, true);
+        std::vector<bool> changed(DataWords, false);
+        std::vector<u16> previous = start;
+        u16 counter = 4;
+        while (true) {
+            const u16 value = counter;
+            std::memcpy(GetDspDataPointer((FrameCounter + (counter % 2) * RegionStride) * 2),
+                        &value, sizeof(u16));
+            SetSemaphore(frame_semaphore);
+            for (int i = 0; i < FrameSlices; ++i) {
+                RunTeakraSlice();
+            }
+            for (u32 address = 0; address < DataWords; ++address) {
+                if (shared(address) || !follows[address]) {
+                    continue;
+                }
+                const u16 now = word(address);
+                if (now != previous[address]) {
+                    changed[address] = true;
+                    follows[address] = now == counter || now == static_cast<u16>(counter - 1);
+                }
+                previous[address] = now;
+            }
+            if (counter % 2 == last % 2 && counter > 4) {
+                break;
+            }
+            ++counter;
+        }
+        for (u32 address = 0; address < DataWords; ++address) {
+            if (shared(address) || !follows[address] || !changed[address]) {
+                continue;
+            }
+            const u16 now = word(address);
+            if (now != counter && now != static_cast<u16>(counter - 1)) {
+                continue;
+            }
+            const u16 value = now == counter ? last : static_cast<u16>(last - 1);
+            std::memcpy(GetDspDataPointer(address * 2), &value, sizeof(u16));
+        }
+    }
+
+    // Initializes the AAC decoder as applications do
+    bool ReplayAacDecoderInit() {
+        ASSERT(replaying);
+        constexpr u8 BinaryPipe = static_cast<u8>(DspPipe::Binary);
+        HLE::BinaryMessage request{};
+        request.header.codec = HLE::DecoderCodec::DecodeAAC;
+        request.header.cmd = HLE::DecoderCommand::Init;
+        request.header.result = HLE::ResultStatus::Success;
+        request.decode_aac_init = {1, 0xFFFFFFFF, 1, 0, 1, 0x20};
+        WritePipe(BinaryPipe, {reinterpret_cast<const u8*>(&request), sizeof(request)});
+        if (!WaitForPipe(BinaryPipe, sizeof(HLE::BinaryMessage))) {
+            return false;
+        }
+        HLE::BinaryMessage response;
+        std::memcpy(&response, ReadPipe(BinaryPipe, sizeof(response)).data(), sizeof(response));
+        return response.header.result == HLE::ResultStatus::Success;
+    }
+
     void LoadSpecialSegment(const Dsp1& dsp, std::span<const u8> special_segment) {
         const bool is_program = dsp.special_segment_type == SegmentType::ProgramA ||
                                 dsp.special_segment_type == SegmentType::ProgramB;
@@ -755,11 +913,87 @@ void DspLle::LoadComponent(std::span<const u8> buffer) {
     if (auto cfg = Service::CFG::GetModule(system)) {
         filters = cfg->Get3dFilters();
     }
+    loaded_component.assign(buffer.begin(), buffer.end());
     impl->LoadComponent(buffer, filters);
 }
 
 void DspLle::UnloadComponent() {
+    loaded_component.clear();
     impl->UnloadComponent();
+}
+
+std::optional<std::vector<DspLle::Relocation>> DspLle::TakeOverFromHle(
+    std::span<const u8> component, bool aac_decoder, u16 frame_semaphore) {
+    // In DSP words: the regions are 0x10000 apart, and HLE has each at 0x8000.
+    constexpr u32 RegionStride = 0x10000;
+    constexpr u32 RegionStart = 0x8000;
+    constexpr u32 RegionEnd = 0xC000;
+    constexpr std::size_t RegionBytes = (RegionEnd - RegionStart) * 2;
+    const auto region_data = [this](u32 region, u32 address) {
+        return impl->GetDspDataPointer((address + region * RegionStride) * 2);
+    };
+
+    // Loading the component clears the memory, which HLE needs back if the DSP does not start.
+    u8* const memory = impl->teakra.GetDspMemory();
+    const std::vector<u8> hle_memory(memory, memory + Teakra::DspMemorySize);
+    const auto restore = [&] {
+        std::memcpy(memory, hle_memory.data(), hle_memory.size());
+        return std::nullopt;
+    };
+    std::array<std::vector<u8>, 2> hle_regions;
+    for (u32 region = 0; region < 2; ++region) {
+        const u8* data = region_data(region, RegionStart);
+        hle_regions[region].assign(data, data + RegionBytes);
+    }
+
+    impl->replaying = true;
+    impl->takeover_samples = 0;
+    SCOPE_EXIT({ impl->replaying = false; });
+    LoadComponent(component);
+    const auto addresses = impl->ReplayInitialize();
+    if (!addresses || addresses->size() != HLE::struct_locations.size()) {
+        LOG_ERROR(Audio_DSP, "The DSP did not give the addresses of its structures");
+        return restore();
+    }
+    if (aac_decoder && !impl->ReplayAacDecoderInit()) {
+        LOG_WARNING(Audio_DSP, "The DSP did not initialize the AAC decoder");
+    }
+    // The application wrote last the region with the later frame counter.
+    std::array<u16, 2> counters;
+    for (u32 region = 0; region < 2; ++region) {
+        std::memcpy(&counters[region],
+                    hle_regions[region].data() +
+                        (HLE::struct_locations[0].address - RegionStart) * 2,
+                    sizeof(u16));
+    }
+    const u16 newest = static_cast<s16>(counters[0] - counters[1]) > 0 ? counters[0] : counters[1];
+    impl->ReplayFrameCounter(static_cast<u16>(newest - 1), frame_semaphore);
+
+    std::vector<Relocation> relocations;
+    for (std::size_t i = 0; i < addresses->size(); ++i) {
+        const u16 from = HLE::struct_locations[i].address;
+        const u16 to = (*addresses)[i];
+        if (to < RegionStart || to >= RegionEnd) {
+            LOG_ERROR(Audio_DSP, "The DSP has structure {} at 0x{:04X}", i, to);
+            return restore();
+        }
+        // The firmware may have a structure smaller than HLE's, it ends where the next begins.
+        u32 end = std::min<u32>(to + HLE::struct_locations[i].size, RegionEnd);
+        for (const u16 other : *addresses) {
+            if (other > to) {
+                end = std::min<u32>(end, other);
+            }
+        }
+        relocations.push_back(
+            {from, to, static_cast<u16>(end - to), HLE::struct_locations[i].element});
+    }
+    for (u32 region = 0; region < 2; ++region) {
+        for (const auto& r : relocations) {
+            std::memcpy(region_data(region, r.to),
+                        hle_regions[region].data() + (r.from - RegionStart) * 2, r.size * 2);
+        }
+    }
+    return relocations;
 }
 
 template <class Archive>
@@ -783,7 +1017,10 @@ DspLle::DspLle(Core::System& system, Memory::MemorySystem& memory, Core::Timing&
     ahbm.read8 = [&memory](u32 address) -> u8 {
         return *memory.GetFCRAMPointer(address - Memory::FCRAM_PADDR);
     };
-    ahbm.write8 = [&memory](u32 address, u8 value) {
+    ahbm.write8 = [this, &memory](u32 address, u8 value) {
+        if (impl->replaying) {
+            return;
+        }
         *memory.GetFCRAMPointer(address - Memory::FCRAM_PADDR) = value;
     };
     ahbm.read16 = [&memory](u32 address) -> u16 {
@@ -791,7 +1028,10 @@ DspLle::DspLle(Core::System& system, Memory::MemorySystem& memory, Core::Timing&
         std::memcpy(&value, memory.GetFCRAMPointer(address - Memory::FCRAM_PADDR), sizeof(u16));
         return value;
     };
-    ahbm.write16 = [&memory](u32 address, u16 value) {
+    ahbm.write16 = [this, &memory](u32 address, u16 value) {
+        if (impl->replaying) {
+            return;
+        }
         std::memcpy(memory.GetFCRAMPointer(address - Memory::FCRAM_PADDR), &value, sizeof(u16));
     };
     ahbm.read32 = [&memory](u32 address) -> u32 {
@@ -799,12 +1039,15 @@ DspLle::DspLle(Core::System& system, Memory::MemorySystem& memory, Core::Timing&
         std::memcpy(&value, memory.GetFCRAMPointer(address - Memory::FCRAM_PADDR), sizeof(u32));
         return value;
     };
-    ahbm.write32 = [&memory](u32 address, u32 value) {
+    ahbm.write32 = [this, &memory](u32 address, u32 value) {
+        if (impl->replaying) {
+            return;
+        }
         std::memcpy(memory.GetFCRAMPointer(address - Memory::FCRAM_PADDR), &value, sizeof(u32));
     };
     impl->teakra.SetAHBMCallback(ahbm);
     impl->teakra.SetAudioCallback(
-        [this](std::array<s16, 2> sample) { OutputSample(std::move(sample)); });
+        [this](std::array<s16, 2> sample) { OutputSample(impl->ShapeTakeOver(sample)); });
 }
 DspLle::~DspLle() = default;
 
