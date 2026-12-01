@@ -98,6 +98,7 @@ object SettingKeys {
     external fun async_custom_loading(): String
     external fun disable_right_eye_render(): String
     external fun audio_emulation(): String
+    external fun enable_dsp_lle_jit(): String
     external fun enable_audio_stretching(): String
     external fun enable_realtime_audio(): String
     external fun simulate_headphones_plugged(): String

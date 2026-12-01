@@ -99,6 +99,7 @@ enum class BooleanSetting(
         false
     ),
     ENABLE_REALTIME_AUDIO(SettingKeys.enable_realtime_audio(), CitraSettings.SECTION_AUDIO, false),
+    ENABLE_DSP_LLE_JIT(SettingKeys.enable_dsp_lle_jit(), CitraSettings.SECTION_AUDIO, true),
     SIMULATE_HEADPHONES_PLUGGED(
         SettingKeys.simulate_headphones_plugged(),
         CitraSettings.SECTION_AUDIO,
@@ -195,7 +196,8 @@ enum class BooleanSetting(
             ANDROID_HIDE_IMAGES,
             PERF_OVERLAY_ENABLE, // Works in overlay options, but not from the settings menu
             APPLY_REGION_FREE_PATCH,
-            EXPAND_TO_CUTOUT_AREA
+            EXPAND_TO_CUTOUT_AREA,
+            ENABLE_DSP_LLE_JIT
         )
 
         fun from(key: String): BooleanSetting? =
