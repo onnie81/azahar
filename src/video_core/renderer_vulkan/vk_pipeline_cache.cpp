@@ -471,8 +471,11 @@ bool PipelineCache::BindPipeline(PipelineInfo& info, bool wait_built) {
                       had_color =
                           current_info.state.attachments.color != VideoCore::PixelFormat::Invalid,
                       current_write_mask = current_info.GetFinalColorWriteMask(instance),
-                      write_mask =
-                          info.GetFinalColorWriteMask(instance)](vk::CommandBuffer cmdbuf) {
+                      write_mask = info.GetFinalColorWriteMask(instance),
+                      after_colorless =
+                          current_info.state.attachments.color == VideoCore::PixelFormat::Invalid &&
+                          info.state.attachments.color != VideoCore::PixelFormat::Invalid](
+                         vk::CommandBuffer cmdbuf) {
         if (pipeline_dirty) {
             if (!pipeline->IsDone()) {
                 pipeline->WaitDone();
@@ -533,8 +536,14 @@ bool PipelineCache::BindPipeline(PipelineInfo& info, bool wait_built) {
                                        dynamic.stencil_reference);
         }
 
-        if (dynamic.blend_color != current_dynamic.blend_color || is_dirty) {
+        if (dynamic.blend_color != current_dynamic.blend_color || is_dirty || after_colorless) {
             const Common::Vec4f color = PicaToVK::ColorRGBA8(dynamic.blend_color);
+            if (after_colorless) {
+                // Turnip keeps the constants of the pipeline without color attachments otherwise
+                Common::Vec4f other = color;
+                other.w = color.w == 0.0f ? 1.0f : 0.0f;
+                cmdbuf.setBlendConstants(other.AsArray());
+            }
             cmdbuf.setBlendConstants(color.AsArray());
         }
 
