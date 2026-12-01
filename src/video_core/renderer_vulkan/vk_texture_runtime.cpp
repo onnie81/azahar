@@ -367,6 +367,12 @@ bool TextureRuntime::Reinterpret(Surface& source, Surface& dest,
 }
 
 bool TextureRuntime::ClearTexture(Surface& surface, const VideoCore::TextureClear& clear) {
+    if (surface.texture_type == VideoCore::TextureType::Texture2D &&
+        surface.GetSampleCount() == 1 && clear.texture_level == 0 && clear.texture_layer == 0) {
+        renderpass_cache.Clear(surface, clear);
+        return true;
+    }
+
     renderpass_cache.EndRendering();
 
     const RecordParams params = {
@@ -860,6 +866,12 @@ Surface::Surface(TextureRuntime& runtime_, const VideoCore::SurfaceParams& param
                                vk::DependencyFlagBits::eByRegion, 0, nullptr, 0, nullptr,
                                raw_images.size(), barriers.data());
     });
+}
+
+Surface::~Surface() {
+    for (const Handle& handle : handles) {
+        runtime.renderpass_cache.DiscardPendingClear(handle.image);
+    }
 }
 
 Surface::Surface(TextureRuntime& runtime_, const VideoCore::SurfaceBase& surface,
