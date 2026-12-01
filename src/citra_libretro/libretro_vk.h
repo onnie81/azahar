@@ -5,6 +5,7 @@
 #pragma once
 
 #include <memory>
+#include <string_view>
 #include <variant>
 #include <fmt/format.h>
 
@@ -34,6 +35,9 @@ bool CreateVulkanDevice(struct retro_vulkan_context* context, VkInstance instanc
                         unsigned num_required_device_extensions,
                         const char** required_device_layers, unsigned num_required_device_layers,
                         const VkPhysicalDeviceFeatures* required_features);
+
+/// Whether CreateVulkanDevice() made the device with this extension
+bool IsDeviceExtensionEnabled(std::string_view name);
 
 } // namespace LibRetro
 

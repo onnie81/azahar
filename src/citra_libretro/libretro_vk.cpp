@@ -5,6 +5,8 @@
 #include <algorithm>
 #include <memory>
 #include <stdexcept>
+#include <string>
+#include <string_view>
 #include <vector>
 #include <boost/container/static_vector.hpp>
 #include <fmt/format.h>
@@ -22,6 +24,15 @@
 static const struct retro_hw_render_interface_vulkan* vulkan_intf;
 
 namespace LibRetro {
+
+namespace {
+// The extensions of the device CreateVulkanDevice() made, none when the frontend made it
+std::vector<std::string> device_extensions;
+} // Anonymous namespace
+
+bool IsDeviceExtensionEnabled(std::string_view name) {
+    return std::ranges::find(device_extensions, name) != device_extensions.end();
+}
 
 const VkApplicationInfo* GetVulkanApplicationInfo() {
     static VkApplicationInfo app_info{VK_STRUCTURE_TYPE_APPLICATION_INFO};
@@ -129,6 +140,10 @@ bool CreateVulkanDevice(struct retro_vulkan_context* context, VkInstance instanc
         driver_properties.driverID != VK_DRIVER_ID_ARM_PROPRIETARY &&
         AddExtensionIfAvailable(enabled_exts, available_exts,
                                 VK_EXT_EXTENDED_DYNAMIC_STATE_EXTENSION_NAME);
+    const bool has_extended_dynamic_state3 = AddExtensionIfAvailable(
+        enabled_exts, available_exts, VK_EXT_EXTENDED_DYNAMIC_STATE_3_EXTENSION_NAME);
+    const bool has_vertex_input_dynamic_state = AddExtensionIfAvailable(
+        enabled_exts, available_exts, VK_EXT_VERTEX_INPUT_DYNAMIC_STATE_EXTENSION_NAME);
 
     // Timeline semaphores stay off: MasterSemaphoreLibRetro uses fences instead
     // AddExtensionIfAvailable(enabled_exts, available_exts,
@@ -265,6 +280,28 @@ bool CreateVulkanDevice(struct retro_vulkan_context* context, VkInstance instanc
         enable_supported_features(extended_dynamic_state_features);
     }
 
+    VkPhysicalDeviceExtendedDynamicState3FeaturesEXT extended_dynamic_state3_features{
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_3_FEATURES_EXT};
+    if (has_extended_dynamic_state3) {
+        enable_supported_features(extended_dynamic_state3_features);
+        // Instance::CreateDevice() enables only the blend equation and the color write mask
+        const VkPhysicalDeviceExtendedDynamicState3FeaturesEXT supported =
+            extended_dynamic_state3_features;
+        extended_dynamic_state3_features = {
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_3_FEATURES_EXT,
+            supported.pNext};
+        extended_dynamic_state3_features.extendedDynamicState3ColorBlendEquation =
+            supported.extendedDynamicState3ColorBlendEquation;
+        extended_dynamic_state3_features.extendedDynamicState3ColorWriteMask =
+            supported.extendedDynamicState3ColorWriteMask;
+    }
+
+    VkPhysicalDeviceVertexInputDynamicStateFeaturesEXT vertex_input_dynamic_state_features{
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_INPUT_DYNAMIC_STATE_FEATURES_EXT};
+    if (has_vertex_input_dynamic_state) {
+        enable_supported_features(vertex_input_dynamic_state_features);
+    }
+
     VkDeviceCreateInfo device_info{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
     device_info.queueCreateInfoCount = 1;
     device_info.pQueueCreateInfos = &queue_info;
@@ -283,6 +320,8 @@ bool CreateVulkanDevice(struct retro_vulkan_context* context, VkInstance instanc
         LOG_CRITICAL(Render_Vulkan, "vkCreateDevice failed: {}", static_cast<int>(result));
         return false;
     }
+
+    device_extensions.assign(enabled_exts.begin(), enabled_exts.end());
 
     // Get the queue
     PFN_vkGetDeviceQueue vkGetDeviceQueue =
@@ -393,6 +432,19 @@ LibRetroVKInstance::LibRetroVKInstance(Frontend::EmuWindow& window,
     // LibRetro-specific: Validate function pointers are actually available
     // LibRetro's device may not have loaded all extension functions even if extensions are
     // available
+    const auto disable_without = [](bool& feature, const char* extension, auto... functions) {
+        if (feature && (!LibRetro::IsDeviceExtensionEnabled(extension) || !(functions && ...))) {
+            LOG_WARNING(Render_Vulkan, "{} is not enabled on the LibRetro device", extension);
+            feature = false;
+        }
+    };
+    disable_without(dynamic_blend_equation, VK_EXT_EXTENDED_DYNAMIC_STATE_3_EXTENSION_NAME,
+                    VULKAN_HPP_DEFAULT_DISPATCHER.vkCmdSetColorBlendEquationEXT);
+    disable_without(dynamic_color_write_mask, VK_EXT_EXTENDED_DYNAMIC_STATE_3_EXTENSION_NAME,
+                    VULKAN_HPP_DEFAULT_DISPATCHER.vkCmdSetColorWriteMaskEXT);
+    disable_without(vertex_input_dynamic_state, VK_EXT_VERTEX_INPUT_DYNAMIC_STATE_EXTENSION_NAME,
+                    VULKAN_HPP_DEFAULT_DISPATCHER.vkCmdSetVertexInputEXT);
+
     if (extended_dynamic_state) {
         if (!VULKAN_HPP_DEFAULT_DISPATCHER.vkCmdSetCullModeEXT ||
             !VULKAN_HPP_DEFAULT_DISPATCHER.vkCmdSetDepthTestEnableEXT ||
