@@ -416,12 +416,11 @@ void FragmentModule::WriteLighting() {
     };
 
     // Scale of a lighting LUT (0 to 6 for d0, d1, sp, fr, rr, rg, rb), from the uniforms
-    const auto lut_scale = [this](s32 lut) -> Id {
-        return GetShaderDataMember(f32_id, ConstS32(30), ConstS32(lut / 4), ConstS32(lut % 4));
+    const auto scaled_lut_value = [this](const LutConfig& lut_config, Id value) -> Id {
+        return OpFMul(f32_id, ConstF32(lut_config.GetScale()), value);
     };
 
-    // Load the LUT texture outside the conditional attenuation blocks, so that every lookup can
-    // use the same load
+    // Load the LUT texture once, for every lookup
     if (!Sirit::ValidId(texture_buffer_lut_lf)) {
         texture_buffer_lut_lf = OpLoad(image_buffer_id, texture_buffer_lut_lf_id);
     }
@@ -464,45 +463,28 @@ void FragmentModule::WriteLighting() {
             clamp_highlights = OpFSign(f32_id, dot_product);
         }
 
-        // Computes an attenuation only when the light enables it in its uniforms
-        const auto enabled_atten = [&](s32 enable_member, const auto& compute) -> Id {
-            const Id enabled{OpINotEqual(bool_id, GetLightMember(enable_member), ConstS32(0))};
-            const Id enabled_label{OpLabel()};
-            const Id disabled_label{OpLabel()};
-            const Id end_label{OpLabel()};
-            OpSelectionMerge(end_label, spv::SelectionControlMask::MaskNone);
-            OpBranchConditional(enabled, enabled_label, disabled_label);
-            AddLabel(enabled_label);
-            const Id value{compute()};
-            OpBranch(end_label);
-            AddLabel(disabled_label);
-            OpBranch(end_label);
-            AddLabel(end_label);
-            return OpPhi(f32_id, value, enabled_label, ConstF32(1.f), disabled_label);
-        };
-
         // If enabled, compute spot light attenuation value
         Id spot_atten{ConstF32(1.f)};
-        if (LightingRegs::IsLightingSamplerSupported(
+        if (light_config.spot_atten_enable &&
+            LightingRegs::IsLightingSamplerSupported(
                 lighting.config, LightingRegs::LightingSampler::SpotlightAttenuation)) {
-            spot_atten = enabled_atten(9, [&] {
-                const Id value{get_lut_value(
-                    LightingRegs::SpotlightAttenuationSampler(light_config.num), light_config.num,
-                    lighting.lut_sp.type, lighting.lut_sp.abs_input)};
-                return OpFMul(f32_id, lut_scale(2), value);
-            });
+            const Id value{get_lut_value(LightingRegs::SpotlightAttenuationSampler(light_config.num),
+                                         light_config.num, lighting.lut_sp.type,
+                                         lighting.lut_sp.abs_input)};
+            spot_atten = scaled_lut_value(lighting.lut_sp, value);
         }
 
         // If enabled, compute distance attenuation value
-        const Id dist_atten{enabled_atten(8, [&] {
+        Id dist_atten{ConstF32(1.f)};
+        if (light_config.dist_atten_enable) {
             const Id dist_atten_scale{GetLightMember(7)};
             const Id dist_atten_bias{GetLightMember(6)};
             const Id index{OpFma(f32_id, dist_atten_scale, light_distance, dist_atten_bias)};
             const Id clamped_index{OpFClamp(f32_id, index, ConstF32(0.f), ConstF32(1.f))};
             const Id sampler{ConstS32(
                 static_cast<s32>(LightingRegs::DistanceAttenuationSampler(light_config.num)))};
-            return lookup_lighting_lut_unsigned(sampler, clamped_index);
-        })};
+            dist_atten = lookup_lighting_lut_unsigned(sampler, clamped_index);
+        }
 
         if (light_config.geometric_factor_0 || light_config.geometric_factor_1) {
             geo_factor = OpDot(f32_id, half_vector, half_vector);
@@ -521,7 +503,7 @@ void FragmentModule::WriteLighting() {
             const Id value{get_lut_value(LightingRegs::LightingSampler::Distribution0,
                                          light_config.num, lighting.lut_d0.type,
                                          lighting.lut_d0.abs_input)};
-            d0_lut_value = OpFMul(f32_id, lut_scale(0), value);
+            d0_lut_value = scaled_lut_value(lighting.lut_d0, value);
         }
 
         Id specular_0{OpVectorTimesScalar(vec_ids.Get(3), GetLightMember(0), d0_lut_value)};
@@ -538,7 +520,7 @@ void FragmentModule::WriteLighting() {
                                          light_config.num, lighting.lut_rr.type,
                                          lighting.lut_rr.abs_input)};
 
-            refl_value_r = OpFMul(f32_id, lut_scale(4), value);
+            refl_value_r = scaled_lut_value(lighting.lut_rr, value);
         }
 
         // If enabled, lookup ReflectGreen value, otherwise, ReflectRed value is used
@@ -550,7 +532,7 @@ void FragmentModule::WriteLighting() {
                                          light_config.num, lighting.lut_rg.type,
                                          lighting.lut_rg.abs_input)};
 
-            refl_value_g = OpFMul(f32_id, lut_scale(5), value);
+            refl_value_g = scaled_lut_value(lighting.lut_rg, value);
         }
 
         // If enabled, lookup ReflectBlue value, otherwise, ReflectRed value is used
@@ -561,7 +543,7 @@ void FragmentModule::WriteLighting() {
             const Id value{get_lut_value(LightingRegs::LightingSampler::ReflectBlue,
                                          light_config.num, lighting.lut_rb.type,
                                          lighting.lut_rb.abs_input)};
-            refl_value_b = OpFMul(f32_id, lut_scale(6), value);
+            refl_value_b = scaled_lut_value(lighting.lut_rb, value);
         }
 
         // Specular 1 component
@@ -573,7 +555,7 @@ void FragmentModule::WriteLighting() {
             const Id value{get_lut_value(LightingRegs::LightingSampler::Distribution1,
                                          light_config.num, lighting.lut_d1.type,
                                          lighting.lut_d1.abs_input)};
-            d1_lut_value = OpFMul(f32_id, lut_scale(1), value);
+            d1_lut_value = scaled_lut_value(lighting.lut_d1, value);
         }
 
         const Id refl_value{
@@ -594,7 +576,7 @@ void FragmentModule::WriteLighting() {
             // Lookup fresnel LUT value
             Id value{get_lut_value(LightingRegs::LightingSampler::Fresnel, light_config.num,
                                    lighting.lut_fr.type, lighting.lut_fr.abs_input)};
-            value = OpFMul(f32_id, lut_scale(3), value);
+            value = scaled_lut_value(lighting.lut_fr, value);
 
             // Enabled for diffuse lighting alpha component
             if (lighting.enable_primary_alpha) {
@@ -703,14 +685,12 @@ void FragmentModule::WriteTevStage(s32 index) {
             alpha_output = Byteround(AppendAlphaCombiner(stage.alpha_op));
         }
 
-        const Id color_scale{GetShaderDataMember(f32_id, ConstS32(31), ConstS32(index / 2),
-                                                 ConstS32((index % 2) * 2))};
-        const Id alpha_scale{GetShaderDataMember(f32_id, ConstS32(31), ConstS32(index / 2),
-                                                 ConstS32((index % 2) * 2 + 1))};
-        color_output = OpVectorTimesScalar(vec_ids.Get(3), color_output, color_scale);
+        color_output = OpVectorTimesScalar(
+            vec_ids.Get(3), color_output, ConstF32(static_cast<float>(stage.GetColorMultiplier())));
         color_output = OpFClamp(vec_ids.Get(3), color_output, ConstF32(0.f, 0.f, 0.f),
                                 ConstF32(1.f, 1.f, 1.f));
-        alpha_output = OpFMul(f32_id, alpha_output, alpha_scale);
+        alpha_output =
+            OpFMul(f32_id, alpha_output, ConstF32(static_cast<float>(stage.GetAlphaMultiplier())));
         alpha_output = OpFClamp(f32_id, alpha_output, ConstF32(0.f), ConstF32(1.f));
         combiner_output = OpCompositeConstruct(vec_ids.Get(4), color_output, alpha_output);
     }
