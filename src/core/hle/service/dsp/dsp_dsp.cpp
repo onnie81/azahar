@@ -496,8 +496,7 @@ DSP_DSP::DSP_DSP(Core::System& system)
     semaphore_event =
         system.Kernel().CreateEvent(Kernel::ResetType::OneShot, "DSP_DSP::semaphore_event");
 
-    semaphore_event->SetHLENotifier(
-        [this]() { this->system.DSP().SetSemaphore(preset_semaphore); });
+    SetSemaphoreNotifier();
 
     system.DSP().SetInterruptHandler([dsp_ref = this, &system](InterruptType type, DspPipe pipe) {
         std::scoped_lock lock{system.Kernel().GetHLELock()};
@@ -505,6 +504,10 @@ DSP_DSP::DSP_DSP(Core::System& system)
             dsp_ref->SignalInterrupt(type, pipe);
         }
     });
+}
+
+void DSP_DSP::SetSemaphoreNotifier() {
+    semaphore_event->SetHLENotifier([this] { system.DSP().SetSemaphore(preset_semaphore); });
 }
 
 DSP_DSP::~DSP_DSP() {
