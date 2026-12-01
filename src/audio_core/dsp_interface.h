@@ -8,7 +8,10 @@
 #include <memory>
 #include <mutex>
 #include <span>
+#include <vector>
 #include <boost/serialization/access.hpp>
+#include <boost/serialization/vector.hpp>
+#include <boost/serialization/version.hpp>
 #include "audio_core/audio_types.h"
 #include "audio_core/time_stretch.h"
 #include "common/common_types.h"
@@ -117,6 +120,11 @@ public:
     /// Unloads the DSP program
     virtual void UnloadComponent() = 0;
 
+    /// The DSP program loaded, empty when none is
+    const std::vector<u8>& GetLoadedComponent() const {
+        return loaded_component;
+    }
+
     /// Select the sink to use based on sink type.
     void SetSink(SinkType sink_type, std::string_view audio_device);
     /// Get the current sink
@@ -134,6 +142,8 @@ public:
     void OutputCsndFrame(const StereoFrame16& frame);
 
 protected:
+    std::vector<u8> loaded_component;
+
     void OutputFrame(StereoFrame16 frame);
     void OutputSample(std::array<s16, 2> sample);
 
@@ -164,8 +174,14 @@ private:
     u32 csnd_frames_without_dsp = 0;
 
     template <class Archive>
-    void serialize(Archive& ar, const unsigned int) {}
+    void serialize(Archive& ar, const unsigned int file_version) {
+        if (file_version >= 1) {
+            ar & loaded_component;
+        }
+    }
     friend class boost::serialization::access;
 };
 
 } // namespace AudioCore
+
+BOOST_CLASS_VERSION(AudioCore::DspInterface, 1)

@@ -60,6 +60,12 @@ public:
                               const s16_le (&adpcm_coeffs)[16],
                               IntermediateMixes& intermediate_mixes);
 
+    /**
+     * Writes the whole configuration of this source and what it plays, with the dirty flags, so
+     * that a DSP that starts afresh with it plays on from here.
+     */
+    void WriteConfig(SourceConfiguration::Configuration& config, s16_le (&adpcm_coeffs)[16]) const;
+
 private:
     const std::size_t source_id;
     Memory::MemorySystem* memory_system{};
