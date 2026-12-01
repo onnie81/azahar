@@ -186,6 +186,11 @@ public:
         return image_format_list;
     }
 
+    /// Returns true when pipelines are built from VK_EXT_graphics_pipeline_library parts
+    bool IsGraphicsPipelineLibrarySupported() const {
+        return graphics_pipeline_library;
+    }
+
     /// Returns true when VK_EXT_pipeline_creation_cache_control is supported
     bool IsPipelineCreationCacheControlSupported() const {
         return pipeline_creation_cache_control;
@@ -375,6 +380,7 @@ protected:
     bool create_renderpass2{};
     bool depth_stencil_resolve{};
     bool pipeline_creation_cache_control{};
+    bool graphics_pipeline_library{};
     bool fragment_shader_barycentric{};
     bool shader_float16{};
     bool shader_stencil_export{};
