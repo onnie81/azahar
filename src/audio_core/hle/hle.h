@@ -45,6 +45,8 @@ public:
     void LoadComponent(std::span<const u8> buffer, std::span<const u8, 0x214> filters) override;
     void UnloadComponent() override;
 
+    static constexpr const char* TickEventName = "AudioCore::DspHle::tick_event";
+
 private:
     struct Impl;
     friend struct Impl;
