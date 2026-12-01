@@ -138,6 +138,22 @@ bool CreateVulkanDevice(struct retro_vulkan_context* context, VkInstance instanc
     const bool has_vertex_input_dynamic_state = AddExtensionIfAvailable(
         enabled_exts, available_exts, VK_EXT_VERTEX_INPUT_DYNAMIC_STATE_EXTENSION_NAME);
 
+    // Pipelines are built from library parts on Turnip, as Instance::CreateDevice() decides
+    PFN_vkGetPhysicalDeviceProperties2 vkGetPhysicalDeviceProperties2 =
+        (PFN_vkGetPhysicalDeviceProperties2)get_instance_proc_addr(
+            instance, "vkGetPhysicalDeviceProperties2");
+    VkPhysicalDeviceDriverProperties driver_properties{
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
+    VkPhysicalDeviceProperties2 properties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
+    properties.pNext = &driver_properties;
+    vkGetPhysicalDeviceProperties2(gpu, &properties);
+    const bool has_graphics_pipeline_library =
+        driver_properties.driverID == VK_DRIVER_ID_MESA_TURNIP &&
+        AddExtensionIfAvailable(enabled_exts, available_exts,
+                                VK_KHR_PIPELINE_LIBRARY_EXTENSION_NAME) &&
+        AddExtensionIfAvailable(enabled_exts, available_exts,
+                                VK_EXT_GRAPHICS_PIPELINE_LIBRARY_EXTENSION_NAME);
+
     // Timeline semaphores stay off: MasterSemaphoreLibRetro uses fences instead
     // AddExtensionIfAvailable(enabled_exts, available_exts,
     // VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME);
@@ -296,6 +312,12 @@ bool CreateVulkanDevice(struct retro_vulkan_context* context, VkInstance instanc
         enable_supported_features(vertex_input_dynamic_state_features);
     }
 
+    VkPhysicalDeviceGraphicsPipelineLibraryFeaturesEXT graphics_pipeline_library_features{
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GRAPHICS_PIPELINE_LIBRARY_FEATURES_EXT};
+    if (has_graphics_pipeline_library) {
+        enable_supported_features(graphics_pipeline_library_features);
+    }
+
     VkDeviceCreateInfo device_info{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
     device_info.queueCreateInfoCount = 1;
     device_info.pQueueCreateInfos = &queue_info;
@@ -447,6 +469,12 @@ LibRetroVKInstance::LibRetroVKInstance(Frontend::EmuWindow& window,
     disable_without(vertex_input_dynamic_state, VK_EXT_VERTEX_INPUT_DYNAMIC_STATE_EXTENSION_NAME,
                     VULKAN_HPP_DEFAULT_DISPATCHER.vkCmdSetVertexInputEXT != nullptr,
                     "Vertex input dynamic state");
+    disable_without(graphics_pipeline_library, VK_EXT_GRAPHICS_PIPELINE_LIBRARY_EXTENSION_NAME, true,
+                    "Graphics pipeline library");
+    // The library parts are keyed without the state extended dynamic state takes out of them
+    if (!extended_dynamic_state) {
+        graphics_pipeline_library = false;
+    }
 
     if (timeline_semaphores) {
         if (!VULKAN_HPP_DEFAULT_DISPATCHER.vkGetSemaphoreCounterValueKHR) {
