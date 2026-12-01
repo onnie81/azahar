@@ -17,6 +17,7 @@
 #include "video_core/renderer_vulkan/vk_descriptor_update_queue.h"
 #include "video_core/renderer_vulkan/vk_stream_buffer.h"
 
+#include "common/alignment.h"
 #include "common/literals.h"
 #include "common/microprofile.h"
 #include "common/scope_exit.h"
@@ -291,8 +292,9 @@ TextureRuntime::TextureRuntime(const Instance& instance, Scheduler& scheduler,
                                u32 num_swapchain_images_)
     : instance{instance}, scheduler{scheduler}, renderpass_cache{renderpass_cache},
       blit_helper{instance, scheduler, renderpass_cache, update_queue},
-      upload_buffer{instance, scheduler, vk::BufferUsageFlagBits::eTransferSrc, UPLOAD_BUFFER_SIZE,
-                    BufferType::Upload},
+      upload_buffer{instance, scheduler,
+                    vk::BufferUsageFlagBits::eTransferSrc | vk::BufferUsageFlagBits::eStorageBuffer,
+                    UPLOAD_BUFFER_SIZE, BufferType::Upload},
       download_buffer{instance, scheduler,
                       vk::BufferUsageFlagBits::eTransferDst |
                           vk::BufferUsageFlagBits::eStorageBuffer,
@@ -324,6 +326,164 @@ u64 TextureRuntime::GetResourceFreeTick() {
 
 void TextureRuntime::Finish() {
     scheduler.Flush();
+}
+
+namespace {
+enum class RelayoutKind : u32 {
+    Raw16 = 0,
+    RGBA8 = 1,
+    RGB5A1 = 2,
+    RGB565 = 3,
+    RGBA4 = 4,
+    D24S8 = 5,
+    D24S8ToD24 = 6,
+    D24S8ToD32F = 7,
+    None,
+};
+
+RelayoutKind GetRelayoutKind(const Surface& surface, bool source) {
+    const bool converted = surface.traits.needs_conversion;
+    const bool rgba8 = surface.traits.native == vk::Format::eR8G8B8A8Unorm;
+    switch (surface.pixel_format) {
+    case PixelFormat::RGBA8:
+        return rgba8 ? RelayoutKind::RGBA8 : RelayoutKind::None;
+    case PixelFormat::RGB5A1:
+        return !converted ? RelayoutKind::Raw16 : rgba8 ? RelayoutKind::RGB5A1 : RelayoutKind::None;
+    case PixelFormat::RGB565:
+        return !converted ? RelayoutKind::Raw16 : rgba8 ? RelayoutKind::RGB565 : RelayoutKind::None;
+    case PixelFormat::RGBA4:
+        return !converted ? RelayoutKind::Raw16 : rgba8 ? RelayoutKind::RGBA4 : RelayoutKind::None;
+    case PixelFormat::D16:
+        return surface.traits.native == vk::Format::eD16Unorm ? RelayoutKind::Raw16
+                                                              : RelayoutKind::None;
+    case PixelFormat::D24S8:
+        if (source) {
+            return RelayoutKind::D24S8;
+        }
+        switch (surface.traits.native) {
+        case vk::Format::eD24UnormS8Uint:
+            return RelayoutKind::D24S8ToD24;
+        case vk::Format::eD32SfloatS8Uint:
+            return RelayoutKind::D24S8ToD32F;
+        default:
+            return RelayoutKind::None;
+        }
+    default:
+        return RelayoutKind::None;
+    }
+}
+} // Anonymous namespace
+
+bool TextureRuntime::Relayout(std::span<const VideoCore::RelayoutSource<Surface>> sources,
+                              Surface& dest, const VideoCore::SurfaceParams& dest_info,
+                              std::span<const u8> guest) {
+    const RelayoutKind dest_kind = GetRelayoutKind(dest, false);
+    if (dest_kind == RelayoutKind::None || sources.empty() || sources.size() > 3) {
+        return false;
+    }
+    RelayoutInfo info{
+        .dst_width = dest_info.width,
+        .dst_height = dest_info.height,
+        .dst_kind = static_cast<u32>(dest_kind),
+        .groups = dest_info.width * dest_info.height / 4,
+        .src_count = static_cast<u32>(sources.size()),
+    };
+    for (std::size_t i = 0; i < sources.size(); i++) {
+        const auto& source = sources[i];
+        const RelayoutKind kind = GetRelayoutKind(*source.surface, true);
+        if (kind == RelayoutKind::None || ((source.begin | source.end) & 1) != 0 ||
+            source.end > guest.size()) {
+            return false;
+        }
+        info.src_kind[i] = static_cast<u32>(kind);
+        info.src_width[i] = source.info.width;
+        info.src_height[i] = source.info.height;
+        info.src_delta[i] = static_cast<s32>(dest_info.addr - source.info.addr);
+        info.src_begin[i] = source.begin;
+        info.src_end[i] = source.end;
+    }
+
+    // Allocate one contiguous download slice for all sources and one contiguous upload slice for
+    // guest memory + destination staging so neither ring buffer can wrap and alias mid-relayout.
+    std::array<u32, 3> src_sizes{};
+    std::array<u32, 3> src_rel_offsets{};
+    u64 total_download_size = 0;
+    for (std::size_t i = 0; i < sources.size(); i++) {
+        Surface& surface = *sources[i].surface;
+        const auto& source_info = sources[i].info;
+        src_sizes[i] = source_info.width * source_info.height * surface.GetInternalBytesPerPixel();
+        total_download_size = Common::AlignUp<u64>(total_download_size, 16);
+        src_rel_offsets[i] = static_cast<u32>(total_download_size);
+        total_download_size += src_sizes[i];
+    }
+
+    const u64 alignment = instance.StorageMinAlignment();
+    const u32 memory_size = Common::AlignUp(static_cast<u32>(guest.size()), 4);
+    const u32 dest_size = dest_info.width * dest_info.height * dest.GetInternalBytesPerPixel();
+    const u64 dest_rel_offset = Common::AlignUp<u64>(memory_size, std::max<u64>(16, alignment));
+    const u64 total_upload_size = dest_rel_offset + dest_size;
+
+    if (total_download_size > DOWNLOAD_BUFFER_SIZE || total_upload_size > UPLOAD_BUFFER_SIZE) {
+        return false;
+    }
+
+    const auto upload_alloc = FindStaging(static_cast<u32>(total_upload_size), true);
+    const auto download_alloc = FindStaging(static_cast<u32>(total_download_size), false);
+
+    u32 copied = 0;
+    for (const auto& source : sources) {
+        std::memcpy(upload_alloc.mapped.data() + copied, guest.data() + copied,
+                    source.begin - copied);
+        copied = source.end;
+    }
+    std::memcpy(upload_alloc.mapped.data() + copied, guest.data() + copied, guest.size() - copied);
+
+    const u64 memory_offset = upload_alloc.offset;
+    const u64 memory_base = Common::AlignDown<u64>(memory_offset, alignment);
+    info.mem_offset = static_cast<u32>((memory_offset - memory_base) / 4);
+
+    for (std::size_t i = 0; i < sources.size(); i++) {
+        Surface& surface = *sources[i].surface;
+        const auto& source_info = sources[i].info;
+        const VideoCore::StagingData src_staging{
+            .size = src_sizes[i],
+            .offset = download_alloc.offset + src_rel_offsets[i],
+            .mapped = download_alloc.mapped.subspan(src_rel_offsets[i], src_sizes[i]),
+        };
+        surface.Download(
+            VideoCore::BufferTextureCopy{
+                .buffer_offset = src_staging.offset,
+                .buffer_size = src_staging.size,
+                .texture_rect = surface.GetSubRect(source_info),
+                .texture_level = surface.LevelOf(source_info.addr),
+            },
+            src_staging, false, false);
+        info.src_offset[i] = static_cast<u32>(src_staging.offset / 4);
+    }
+
+    const VideoCore::StagingData dest_staging{
+        .size = dest_size,
+        .offset = static_cast<u32>(upload_alloc.offset + dest_rel_offset),
+        .mapped = upload_alloc.mapped.subspan(dest_rel_offset, dest_size),
+    };
+    const u64 dest_base = Common::AlignDown<u64>(dest_staging.offset, alignment);
+    info.dst_offset = static_cast<u32>((dest_staging.offset - dest_base) / 4);
+
+    blit_helper.Relayout(download_buffer.Handle(), upload_buffer.Handle(), memory_base,
+                         memory_offset + memory_size - memory_base, dest_base,
+                         dest_staging.offset + dest_staging.size - dest_base, info);
+    download_buffer.Commit(download_alloc.size);
+
+    dest.Upload(
+        VideoCore::BufferTextureCopy{
+            .buffer_offset = dest_staging.offset,
+            .buffer_size = dest_staging.size,
+            .texture_rect = dest.GetSubRect(dest_info),
+            .texture_level = dest.LevelOf(dest_info.addr),
+        },
+        dest_staging, true, false);
+    upload_buffer.Commit(upload_alloc.size);
+    return true;
 }
 
 bool TextureRuntime::Reinterpret(Surface& source, Surface& dest,
@@ -923,7 +1083,7 @@ Surface::Surface(TextureRuntime& runtime_, const VideoCore::SurfaceBase& surface
 }
 
 void Surface::Upload(const VideoCore::BufferTextureCopy& upload,
-                     const VideoCore::StagingData& staging) {
+                     const VideoCore::StagingData& staging, bool unpacked, bool commit) {
     runtime.renderpass_cache.EndRendering();
 
     const RecordParams params = {
@@ -934,7 +1094,7 @@ void Surface::Upload(const VideoCore::BufferTextureCopy& upload,
     };
 
     scheduler.Record([buffer = runtime.upload_buffer.Handle(), format = traits.native, params,
-                      staging, upload](vk::CommandBuffer cmdbuf) {
+                      staging, upload, unpacked](vk::CommandBuffer cmdbuf) {
         boost::container::static_vector<vk::BufferImageCopy, 2> buffer_image_copies;
 
         const auto rect = upload.texture_rect;
@@ -958,7 +1118,8 @@ void Surface::Upload(const VideoCore::BufferTextureCopy& upload,
             vk::BufferImageCopy& stencil_copy =
                 buffer_image_copies.emplace_back(buffer_image_copies[0]);
             stencil_copy = buffer_image_copies[0];
-            stencil_copy.bufferOffset += UnpackDepthStencil(staging, format);
+            stencil_copy.bufferOffset +=
+                unpacked ? 4 * staging.size / 5 : UnpackDepthStencil(staging, format);
             stencil_copy.imageSubresource.aspectMask = vk::ImageAspectFlagBits::eStencil;
         }
 
@@ -993,7 +1154,9 @@ void Surface::Upload(const VideoCore::BufferTextureCopy& upload,
                                vk::DependencyFlagBits::eByRegion, {}, {}, write_barrier);
     });
 
-    runtime.upload_buffer.Commit(staging.size);
+    if (commit) {
+        runtime.upload_buffer.Commit(staging.size);
+    }
 
     if (res_scale != 1) {
         ASSERT_MSG(handles[Type::Scaled], "Scaled allocation missing during upload");
@@ -1085,10 +1248,14 @@ void Surface::UploadCustom(const VideoCore::Material* material, u32 level) {
 }
 
 void Surface::Download(const VideoCore::BufferTextureCopy& download,
-                       const VideoCore::StagingData& staging) {
+                       const VideoCore::StagingData& staging, bool wait, bool commit) {
     SCOPE_EXIT({
-        scheduler.Finish();
-        runtime.download_buffer.Commit(staging.size);
+        if (wait) {
+            scheduler.Finish();
+        }
+        if (commit) {
+            runtime.download_buffer.Commit(staging.size);
+        }
     });
 
     runtime.renderpass_cache.EndRendering();
