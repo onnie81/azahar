@@ -5,6 +5,7 @@
 #pragma once
 
 #include <array>
+#include <boost/container/static_vector.hpp>
 #include "common/assert.h"
 #include "common/bit_field.h"
 #include "common/common_funcs.h"
@@ -45,16 +46,40 @@ struct RasterizerRegs {
                 f24::FromRaw(clip_coef[3])};
     }
 
-    Common::Rectangle<s32> GetViewportRect() const {
-        return {
-            // These registers hold half-width and half-height, so must be multiplied by 2
-            viewport_corner.x,  // left
-            viewport_corner.y + // top
-                static_cast<s32>(f24::FromRaw(viewport_size_y).ToFloat32() * 2),
-            viewport_corner.x + // right
-                static_cast<s32>(f24::FromRaw(viewport_size_x).ToFloat32() * 2),
-            viewport_corner.y // bottom
+    /// The corner has ten bits per axis and is added to a pixel's position modulo 1024, so on each
+    /// axis the viewport can land at the corner and 1024 below it. Returns the places that reach
+    /// the framebuffer, or the corner as written if none does.
+    boost::container::static_vector<Common::Rectangle<s32>, 4> GetViewportRects(
+        u32 framebuffer_width, u32 framebuffer_height) const {
+        // These registers hold half-width and half-height, so must be multiplied by 2
+        const s32 width = static_cast<s32>(f24::FromRaw(viewport_size_x).ToFloat32() * 2);
+        const s32 height = static_cast<s32>(f24::FromRaw(viewport_size_y).ToFloat32() * 2);
+        const s32 corner_x = static_cast<s32>(viewport_corner.x);
+        const s32 corner_y = static_cast<s32>(viewport_corner.y);
+        const auto rect_at = [width, height](s32 x, s32 y) {
+            return Common::Rectangle<s32>{
+                x,          // left
+                y + height, // top
+                x + width,  // right
+                y,          // bottom
+            };
         };
+
+        boost::container::static_vector<Common::Rectangle<s32>, 4> rects;
+        for (const s32 y : {corner_y, corner_y - 1024}) {
+            if (y >= static_cast<s32>(framebuffer_height) || y + height <= 0) {
+                continue;
+            }
+            for (const s32 x : {corner_x, corner_x - 1024}) {
+                if (x < static_cast<s32>(framebuffer_width) && x + width > 0) {
+                    rects.push_back(rect_at(x, y));
+                }
+            }
+        }
+        if (rects.empty()) {
+            rects.push_back(rect_at(corner_x, corner_y));
+        }
+        return rects;
     }
 
     INSERT_PADDING_WORDS(0x1);
@@ -142,8 +167,8 @@ struct RasterizerRegs {
     } scissor_test;
 
     union {
-        BitField<0, 10, s32> x;
-        BitField<16, 10, s32> y;
+        BitField<0, 10, u32> x;
+        BitField<16, 10, u32> y;
     } viewport_corner;
 
     INSERT_PADDING_WORDS(0x1);
