@@ -5,6 +5,7 @@
 
     <dimen name="spacing_small">4dp</dimen>
     <dimen name="spacing_med">8dp</dimen>
+    <dimen name="auto_save_bar_min_width">160dp</dimen>
     <dimen name="spacing_medlarge">12dp</dimen>
     <dimen name="spacing_large">16dp</dimen>
     <dimen name="spacing_fab_list">80dp</dimen>
