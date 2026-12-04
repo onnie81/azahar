@@ -32,6 +32,9 @@ public:
 protected:
     std::size_t CommitResource();
 
+    /// Marks a resource as used by the current tick.
+    void RenewResource(std::size_t index);
+
     /// Called when a chunk of resources have to be allocated.
     virtual void Allocate(std::size_t begin, std::size_t end) = 0;
 
@@ -86,6 +89,7 @@ private:
     std::vector<vk::DescriptorPoolSize> pool_sizes;
     std::vector<vk::UniqueDescriptorPool> pools;
     std::vector<vk::DescriptorSet> descriptor_sets;
+    std::size_t last_committed = 0;
 };
 
 } // namespace Vulkan

@@ -56,6 +56,10 @@ std::size_t ResourcePool::CommitResource() {
     return *found;
 }
 
+void ResourcePool::RenewResource(std::size_t index) {
+    ticks[index] = master_semaphore->CurrentTick();
+}
+
 std::size_t ResourcePool::ManageOverflow() {
     const std::size_t old_capacity = ticks.size();
     ticks.resize(old_capacity + grow_step);
@@ -179,8 +183,12 @@ void DescriptorHeap::Allocate(std::size_t begin, std::size_t end) {
 }
 
 vk::DescriptorSet DescriptorHeap::Commit() {
-    const std::size_t index = CommitResource();
-    return descriptor_sets[index];
+    // Renew the previous set in case a submit happened between its commit and bind.
+    if (!ticks.empty()) {
+        RenewResource(last_committed);
+    }
+    last_committed = CommitResource();
+    return descriptor_sets[last_committed];
 }
 
 void DescriptorHeap::AppendDescriptorPool() {
