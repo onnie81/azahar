@@ -88,6 +88,12 @@ private:
     /// Truncates the color to the bit depth of the color buffer
     [[nodiscard]] Id TruncateColor(Id color);
 
+    /// Max, min and clamp of fp16 values where a NaN x gives the other operand, as fp32 max and
+    /// min do on the GPUs but fp16 ones may not
+    [[nodiscard]] Id NMax(Id x, Id y, u32 size = 1);
+    [[nodiscard]] Id NMin(Id x, Id y, u32 size = 1);
+    [[nodiscard]] Id NClamp(Id x, Id min_val, Id max_val, u32 size = 1);
+
     /// LUT sampling uitlity
     /// For NoiseLUT/ColorMap/AlphaMap, coord=0.0 is lut[0], coord=127.0/128.0 is lut[127] and
     /// coord=1.0 is lut[127]+lut_diff[127]. For other indices, the result is interpolated using
