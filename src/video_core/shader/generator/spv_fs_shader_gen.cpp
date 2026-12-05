@@ -332,7 +332,7 @@ void FragmentModule::WriteLighting() {
 
     const auto lookup_lighting_lut_unsigned = [this](Id lut_index, Id pos) -> Id {
         const Id pos_floor{OpFloor(f16_id, OpFMul(f16_id, pos, ConstF16(256.f)))};
-        const Id index_float{OpFClamp(f16_id, pos_floor, ConstF16(0.f), ConstF16(255.f))};
+        const Id index_float{NClamp(pos_floor, ConstF16(0.f), ConstF16(255.f))};
         const Id index{OpConvertFToS(i32_id, index_float)};
         const Id neg_index{OpFNegate(f16_id, OpConvertSToF(f16_id, index))};
         const Id delta{OpFma(f16_id, pos, ConstF16(256.f), neg_index)};
@@ -341,7 +341,7 @@ void FragmentModule::WriteLighting() {
 
     const auto lookup_lighting_lut_signed = [this](Id lut_index, Id pos) -> Id {
         const Id pos_floor{OpFloor(f16_id, OpFMul(f16_id, pos, ConstF16(128.f)))};
-        const Id index_float{OpFClamp(f16_id, pos_floor, ConstF16(-128.f), ConstF16(127.f))};
+        const Id index_float{NClamp(pos_floor, ConstF16(-128.f), ConstF16(127.f))};
         const Id index{OpConvertFToS(i32_id, index_float)};
         const Id neg_index{OpFNegate(f16_id, OpConvertSToF(f16_id, index))};
         const Id delta{OpFma(f16_id, pos, ConstF16(128.f), neg_index)};
@@ -412,9 +412,8 @@ void FragmentModule::WriteLighting() {
         const Id sampler_index{ConstS32(static_cast<s32>(sampler))};
         if (abs) {
             // LUT index is in the range of (0.0, 1.0)
-            index = lighting.lights[light_num].two_sided_diffuse
-                        ? OpFAbs(f16_id, index)
-                        : OpFMax(f16_id, index, ConstF16(0.f));
+            index = lighting.lights[light_num].two_sided_diffuse ? OpFAbs(f16_id, index)
+                                                                 : NMax(index, ConstF16(0.f));
             return lookup_lighting_lut_unsigned(sampler_index, index);
         } else {
             // LUT index is in the range of (-1.0, 1.0)
@@ -472,7 +471,7 @@ void FragmentModule::WriteLighting() {
         if (light_config.two_sided_diffuse) {
             dot_product = OpFAbs(f16_id, OpDot(f16_id, light_vector, normal));
         } else {
-            dot_product = OpFMax(f16_id, OpDot(f16_id, light_vector, normal), ConstF16(0.f));
+            dot_product = NMax(OpDot(f16_id, light_vector, normal), ConstF16(0.f));
         }
 
         // If enabled, clamp specular component if lighting result is zero
@@ -514,7 +513,7 @@ void FragmentModule::WriteLighting() {
             const Id dist_atten_scale{GetLightMember(7)};
             const Id dist_atten_bias{GetLightMember(6)};
             const Id index{OpFma(f16_id, dist_atten_scale, light_distance, dist_atten_bias)};
-            const Id clamped_index{OpFClamp(f16_id, index, ConstF16(0.f), ConstF16(1.f))};
+            const Id clamped_index{NClamp(index, ConstF16(0.f), ConstF16(1.f))};
             const Id sampler{ConstS32(
                 static_cast<s32>(LightingRegs::DistanceAttenuationSampler(light_config.num)))};
             return lookup_lighting_lut_unsigned(sampler, clamped_index);
@@ -522,8 +521,7 @@ void FragmentModule::WriteLighting() {
 
         if (light_config.geometric_factor_0 || light_config.geometric_factor_1) {
             geo_factor = OpDot(f16_id, half_vector, half_vector);
-            const Id dot_div_geo{
-                OpFMin(f16_id, OpFDiv(f16_id, dot_product, geo_factor), ConstF16(1.f))};
+            const Id dot_div_geo{NMin(OpFDiv(f16_id, dot_product, geo_factor), ConstF16(1.f))};
             const Id is_geo_factor_zero{OpFOrdEqual(bool_id, geo_factor, ConstF16(0.f))};
             geo_factor = OpSelect(f16_id, is_geo_factor_zero, ConstF16(0.f), dot_div_geo);
         }
@@ -681,8 +679,8 @@ void FragmentModule::WriteLighting() {
     // Final lighting
     const Id zero_vec{ConstF16(0.f, 0.f, 0.f, 0.f)};
     const Id one_vec{ConstF16(1.f, 1.f, 1.f, 1.f)};
-    primary_fragment_color = OpFClamp(f16vec_ids.Get(4), diffuse_sum, zero_vec, one_vec);
-    secondary_fragment_color = OpFClamp(f16vec_ids.Get(4), specular_sum, zero_vec, one_vec);
+    primary_fragment_color = NClamp(diffuse_sum, zero_vec, one_vec, 4);
+    secondary_fragment_color = NClamp(specular_sum, zero_vec, one_vec, 4);
 }
 
 void FragmentModule::WriteTevStage(s32 index) {
@@ -1228,6 +1226,24 @@ Id FragmentModule::TruncateColor(Id color) {
     const Id low_bits{OpFloor(vec4_id, OpFDiv(vec4_id, field, vec4(factors.low_divisor)))};
     const Id repeated{OpFAdd(vec4_id, OpFMul(vec4_id, field, vec4(factors.multiplier)), low_bits)};
     return OpVectorTimesScalar(vec4_id, repeated, ConstF32(1.f / 255.f));
+}
+
+Id FragmentModule::NMax(Id x, Id y, u32 size) {
+    const Id type{size > 1 ? f16vec_ids.Get(size) : f16_id};
+    const Id is_nan{OpIsNan(size > 1 ? bvec_ids.Get(size) : bool_id, x)};
+    return OpSelect(type, is_nan, y, OpFMax(type, x, y));
+}
+
+Id FragmentModule::NMin(Id x, Id y, u32 size) {
+    const Id type{size > 1 ? f16vec_ids.Get(size) : f16_id};
+    const Id is_nan{OpIsNan(size > 1 ? bvec_ids.Get(size) : bool_id, x)};
+    return OpSelect(type, is_nan, y, OpFMin(type, x, y));
+}
+
+Id FragmentModule::NClamp(Id x, Id min_val, Id max_val, u32 size) {
+    const Id type{size > 1 ? f16vec_ids.Get(size) : f16_id};
+    const Id is_nan{OpIsNan(size > 1 ? bvec_ids.Get(size) : bool_id, x)};
+    return OpSelect(type, is_nan, min_val, OpFClamp(type, x, min_val, max_val));
 }
 
 Id FragmentModule::Byteround(Id variable_id, u32 size) {
