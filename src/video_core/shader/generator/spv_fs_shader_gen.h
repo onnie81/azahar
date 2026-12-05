@@ -248,10 +248,9 @@ private:
     }
 
     // Converts to 16-bit floating point representation, if supported by the platform. Otherwise,
-    // converts to 32-bit float with relaxed precision.
+    // leaves the 32-bit float as is.
     [[nodiscard]] Id ToF16(Id var, u32 size = 1) {
         if (!use_float16) [[likely]] {
-            Decorate(var, spv::Decoration::RelaxedPrecision);
             return var;
         }
 
