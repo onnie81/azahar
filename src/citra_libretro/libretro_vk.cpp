@@ -137,6 +137,8 @@ bool CreateVulkanDevice(struct retro_vulkan_context* context, VkInstance instanc
         enabled_exts, available_exts, VK_EXT_EXTENDED_DYNAMIC_STATE_3_EXTENSION_NAME);
     const bool has_vertex_input_dynamic_state = AddExtensionIfAvailable(
         enabled_exts, available_exts, VK_EXT_VERTEX_INPUT_DYNAMIC_STATE_EXTENSION_NAME);
+    const bool has_shader_float16 = AddExtensionIfAvailable(
+        enabled_exts, available_exts, VK_KHR_SHADER_FLOAT16_INT8_EXTENSION_NAME);
 
     // Pipelines are built from library parts on Turnip, as Instance::CreateDevice() decides
     PFN_vkGetPhysicalDeviceProperties2 vkGetPhysicalDeviceProperties2 =
@@ -281,6 +283,14 @@ bool CreateVulkanDevice(struct retro_vulkan_context* context, VkInstance instanc
         // Instance::CreateDevice() enables only fragmentShaderPixelInterlock
         interlock_features.fragmentShaderSampleInterlock = VK_FALSE;
         interlock_features.fragmentShaderShadingRateInterlock = VK_FALSE;
+    }
+
+    VkPhysicalDeviceShaderFloat16Int8FeaturesKHR float16_features{
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES_KHR};
+    if (has_shader_float16) {
+        enable_supported_features(float16_features);
+        // Instance::CreateDevice() enables only shaderFloat16
+        float16_features.shaderInt8 = VK_FALSE;
     }
 
     VkPhysicalDeviceExtendedDynamicStateFeaturesEXT extended_dynamic_state_features{
@@ -471,6 +481,8 @@ LibRetroVKInstance::LibRetroVKInstance(Frontend::EmuWindow& window,
                     "Vertex input dynamic state");
     disable_without(graphics_pipeline_library, VK_EXT_GRAPHICS_PIPELINE_LIBRARY_EXTENSION_NAME, true,
                     "Graphics pipeline library");
+    disable_without(shader_float16, VK_KHR_SHADER_FLOAT16_INT8_EXTENSION_NAME, true,
+                    "Half precision shaders");
     // The library parts are keyed without the state extended dynamic state takes out of them
     if (!extended_dynamic_state) {
         graphics_pipeline_library = false;
