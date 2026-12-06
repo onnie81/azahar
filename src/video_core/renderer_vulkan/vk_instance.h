@@ -22,6 +22,10 @@ VK_DEFINE_HANDLE(VmaAllocator)
 
 namespace Vulkan {
 
+/// Debug switch from the environment (AZAHAR_DBG_<KEY>) or, on Android, the system property
+/// debug.azahar.<key>; 0 when unset
+int DebugValue(const char* key);
+
 struct FormatTraits {
     bool transfer_support = false;
     bool blit_support = false;

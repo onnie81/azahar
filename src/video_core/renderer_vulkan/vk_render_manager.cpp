@@ -65,6 +65,10 @@ void RenderManager::BeginRendering(const RenderPass& new_pass) {
         };
         cmdbuf.beginRenderPass(renderpass_begin_info, vk::SubpassContents::eInline);
     });
+    static const int dyn_reset = DebugValue("dyn_reset");
+    if (dyn_reset == 3) {
+        scheduler.MakeDirty(StateFlags::Pipeline);
+    }
 
     pass = new_pass;
 }

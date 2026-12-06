@@ -418,7 +418,9 @@ bool PipelineCache::BindPipeline(PipelineInfo& info, bool wait_built) {
         return false;
     }
 
-    const bool is_dirty = scheduler.IsStateDirty(StateFlags::Pipeline);
+    static const int dyn_reset = DebugValue("dyn_reset");
+    const bool is_dirty = scheduler.IsStateDirty(StateFlags::Pipeline) || dyn_reset == 2 ||
+                          (dyn_reset == 1 && current_pipeline != pipeline);
     const bool pipeline_dirty = (current_pipeline != pipeline) || is_dirty;
     scheduler.Record([this, is_dirty, pipeline_dirty, pipeline,
                       current_dynamic = current_info.dynamic_info, dynamic = info.dynamic_info,
