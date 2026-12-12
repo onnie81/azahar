@@ -986,6 +986,10 @@ void System::DebugUnscheduleAllThreadsFromFrontend(bool unschedule) {
 
 template <class Archive>
 void System::serialize(Archive& ar, const unsigned int file_version) {
+    // Version 2: the HLE DSP state changed with the reverb effect and the DSP accuracy work.
+    if (Archive::is_loading::value && file_version < 2) {
+        throw std::runtime_error("Save state is from an older, incompatible version");
+    }
 
     if (Archive::is_loading::value) {
         save_state_status = SaveStateStatus::LOADING;
