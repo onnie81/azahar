@@ -2,6 +2,8 @@
 // Licensed under GPLv3 or any later version
 // Refer to the LICENSE.txt file included.
 
+#include <chrono>
+#include <utility>
 #include "common/assert.h"
 #include "video_core/gpu_queue.h"
 
@@ -34,7 +36,15 @@ void GpuQueue::WaitFor(u64 seq) {
         return;
     }
     std::unique_lock lock{mutex};
+    if (completed >= seq) {
+        return;
+    }
+    const auto start = std::chrono::steady_clock::now();
     changed.wait(lock, [&] { return completed >= seq; });
+    stats.guest_waits++;
+    stats.guest_wait_us += std::chrono::duration_cast<std::chrono::microseconds>(
+                               std::chrono::steady_clock::now() - start)
+                               .count();
 }
 
 void GpuQueue::Drain() {
@@ -73,19 +83,34 @@ void GpuQueue::RunHost(const std::function<bool()>& done, bool drain) {
     ASSERT(mode == GpuMode::Threaded);
     std::unique_lock lock{mutex};
     host_thread = std::this_thread::get_id();
+    using Clock = std::chrono::steady_clock;
+    const auto us = [](Clock::duration d) {
+        return static_cast<u64>(std::chrono::duration_cast<std::chrono::microseconds>(d).count());
+    };
     for (;;) {
+        const auto idle_start = Clock::now();
         changed.wait(lock, [&] { return !pending.empty() || done(); });
+        stats.host_idle_us += us(Clock::now() - idle_start);
         if (done() && (!drain || pending.empty())) {
             return;
         }
         GpuWork work = std::move(pending.front());
         pending.pop_front();
         lock.unlock();
+        const auto busy_start = Clock::now();
         runner(work);
+        const auto busy = us(Clock::now() - busy_start);
         lock.lock();
+        stats.host_busy_us += busy;
+        stats.items++;
         ++completed;
         changed.notify_all();
     }
+}
+
+GpuQueue::Stats GpuQueue::TakeStats() {
+    std::scoped_lock lock{mutex};
+    return std::exchange(stats, {});
 }
 
 void GpuQueue::Wake() {
