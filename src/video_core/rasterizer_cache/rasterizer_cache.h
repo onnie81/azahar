@@ -16,6 +16,7 @@
 #include "common/texture.h"
 #include "core/memory.h"
 #include "video_core/custom_textures/custom_tex_manager.h"
+#include "video_core/page_copies.h"
 #include "video_core/pica/regs_external.h"
 #include "video_core/pica/regs_internal.h"
 #include "video_core/rasterizer_cache/rasterizer_cache_base.h"
@@ -1214,7 +1215,9 @@ void RasterizerCache<T>::UploadSurface(Surface& surface, SurfaceInterval interva
         return;
     }
 
-    const auto upload_data = source_ptr.GetWriteBytes(load_info.end - load_info.addr);
+    const auto read = ReadForUpload(load_info.addr,
+                                    source_ptr.GetWriteBytes(load_info.end - load_info.addr));
+    const auto upload_data = read.Bytes();
     DecodeTexture(load_info, load_info.addr, load_info.end, upload_data, staging.mapped,
                   runtime.NeedsConversion(surface));
 
