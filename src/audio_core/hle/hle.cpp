@@ -28,7 +28,6 @@
 #include "common/settings.h"
 #include "core/core.h"
 #include "core/core_timing.h"
-#include "core/hle/service/cfg/cfg.h"
 #include "core/hle/service/cfg/cfg_defaults.h"
 
 using InterruptType = Service::DSP::InterruptType;
@@ -135,17 +134,13 @@ private:
     /// The memory a version 1 state saved while the DSP slept restores at the wakeup.
     std::unique_ptr<HLE::DspMemory> legacy_wake_memory;
 
-    HLE::Surround::Filters LegacySurroundFilters() const {
+    /// Version 1 states do not have the surround filters. Those of their configuration are not
+    /// read, as a missing block would be created and the configuration written to the NAND.
+    static HLE::Surround::Filters LegacySurroundFilters() {
         HLE::Surround::Filters filters{};
-        if (const auto cfg = Service::CFG::GetModule(Core::System::GetInstance())) {
-            filters = cfg->Get3dFilters();
-        }
-        if (std::all_of(filters.begin(), filters.end(), [](u8 value) { return value == 0; })) {
-            const auto defaults =
-                Service::CFG::GetDefaultConfigBlock(Service::CFG::_3dFiltersBlockID).data;
-            std::copy_n(defaults.begin(), std::min(defaults.size(), filters.size()),
-                        filters.begin());
-        }
+        const auto defaults =
+            Service::CFG::GetDefaultConfigBlock(Service::CFG::_3dFiltersBlockID).data;
+        std::copy_n(defaults.begin(), std::min(defaults.size(), filters.size()), filters.begin());
         return filters;
     }
 
@@ -160,7 +155,6 @@ private:
         for (std::size_t i = 0; i < sources.size(); i++) {
             sources[i].LoadLegacyState(legacy->sources[i]);
         }
-        // Version 1 states do not have the surround filters, which come with the DSP program.
         mixers.SetSurroundFilters(LegacySurroundFilters());
         mixers.LoadLegacyState(legacy->mixers);
         finish_legacy_load = true;
