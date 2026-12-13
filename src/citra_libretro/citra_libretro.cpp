@@ -140,6 +140,7 @@ private:
                 ++frames_run;
                 idle = false;
             }
+            LibRetro::BeginGuestFrame();
             auto& system = Core::System::GetInstance();
             const u64 presents = system.GPU().Presents();
             Core::System::ResultStatus status = Core::System::ResultStatus::Success;
