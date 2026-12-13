@@ -35,6 +35,10 @@ void Footprint::AddRead(PAddr addr, u32 size) {
     AddRange(reads, addr, size);
 }
 
+void Footprint::AddStream(PAddr addr, u32 size) {
+    AddRange(streams, addr, size);
+}
+
 void Footprint::AddWrite(PAddr addr, u32 size) {
     AddRange(writes, addr, size);
 }
@@ -342,13 +346,13 @@ void FrontEnd::AddVertexArrays(bool is_indexed) {
                 std::span{reinterpret_cast<const u16*>(indices), static_cast<std::size_t>(count)});
             vertex_min = min;
             vertex_max = max;
-            walk->footprint.AddRead(address, count * sizeof(u16));
+            walk->footprint.AddStream(address, count * sizeof(u16));
         } else {
             const auto [min, max] =
                 Common::FindMinMax(std::span{indices, static_cast<std::size_t>(count)});
             vertex_min = min;
             vertex_max = max;
-            walk->footprint.AddRead(address, count);
+            walk->footprint.AddStream(address, count);
         }
     }
 
@@ -356,8 +360,8 @@ void FrontEnd::AddVertexArrays(bool is_indexed) {
         if (loader.component_count == 0 || loader.byte_count == 0) {
             continue;
         }
-        walk->footprint.AddRead(base + loader.data_offset + vertex_min * loader.byte_count,
-                                (vertex_max - vertex_min + 1) * loader.byte_count);
+        walk->footprint.AddStream(base + loader.data_offset + vertex_min * loader.byte_count,
+                                  (vertex_max - vertex_min + 1) * loader.byte_count);
     }
 }
 

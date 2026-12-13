@@ -127,6 +127,9 @@ void GpuAccessAudit::Begin(const Pica::Footprint& footprint,
     for (const auto& r : footprint.reads) {
         allow(r, 1);
     }
+    for (const auto& r : footprint.streams) {
+        allow(r, 1);
+    }
     for (const auto& r : extra_reads) {
         allow(r, 1);
     }
