@@ -196,8 +196,9 @@ void StreamBuffer::CreateBuffers(u64 preferred_size) {
 
     // Substract from the preferred heap size some bytes to avoid getting out of memory.
     const vk::DeviceSize heap_size = memory_properties.memoryHeaps[preferred_heap].size;
-    // As per DXVK's example, using `heap_size / 2`
-    const vk::DeviceSize allocable_size = heap_size / 2;
+    // DXVK takes half of the heap. Where the heap is the whole memory of a device with 1 GB, that
+    // leaves too little for the rest, so an eighth is taken.
+    const vk::DeviceSize allocable_size = heap_size / 8;
 
     vk::DeviceSize attempt_size = std::min(preferred_size, allocable_size);
 
