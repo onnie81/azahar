@@ -42,12 +42,10 @@ struct Footprint {
  */
 class FrontEnd {
 public:
-    explicit FrontEnd(Memory::MemorySystem& memory);
+    /// The front end walks lists over the guest's register file, regs.
+    FrontEnd(Memory::MemorySystem& memory, RegsInternal& regs);
 
-    struct Segment {
-        PAddr addr;
-        std::vector<u32> words;
-    };
+    using Segment = PicaCore::ListSegment;
 
     struct ListWalk {
         std::vector<Segment> segments;
@@ -64,12 +62,20 @@ public:
     /// Accounts for a list the GPU is told to skip, which still raises its interrupt.
     void SkipList(ListWalk& walk);
 
-    /// Takes the registers and the pending delay of the back end, as after a state load.
-    void Sync(const RegsInternal& regs, const DelayGenerator& delay);
+    /// Takes the pending delay of the back end, as after a state load.
+    void Reset(const DelayGenerator& delay);
 
-    const RegsInternal& Registers() const {
-        return regs;
-    }
+    struct RenderPropertiesGuess {
+        u32 vp_height;
+        PAddr paddr;
+        bool vp_heigh_found = false;
+        bool paddr_found = false;
+        // Whether the scanned list issues any geometry.
+        bool has_draw = false;
+    };
+
+    /// For the right eye disabler: what the list at addr renders, from its first commands.
+    RenderPropertiesGuess GuessRenderProperties(PAddr addr, u32 size) const;
 
 private:
     friend class CommandWalker<FrontEnd>;
@@ -100,7 +106,7 @@ private:
     void AddVertexArrays(bool is_indexed);
 
     Memory::MemorySystem& memory;
-    RegsInternal regs{};
+    RegsInternal& regs;
     DelayGenerator delay{};
     PicaCore::CommandList cmd_list{};
     ListWalk* walk = nullptr;

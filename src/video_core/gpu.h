@@ -96,6 +96,12 @@ public:
 
     void ApplyPerProgramSettings(u64 program_ID);
 
+    /// Sets whether the vertex and geometry shaders need the shader fixup.
+    void SetRequiresShaderFixup(bool requires_shader_fixup);
+
+    /// Returns once all queued GPU work is done, for callers that use the renderer or PicaCore.
+    void Drain();
+
 #ifdef ENABLE_FREECAM
     /// Sets the free camera transform, a transform matrix applied to the position
     /// of every vertex.
@@ -111,9 +117,6 @@ public:
 
 private:
     void SubmitCmdList(u32 index);
-
-    void CheckFrontEnd(PAddr addr);
-    void LogFrontEndStats() const;
 
     // Interrupt index must be 0 or 1 to signal the relative PSC interrupt.
     void MemoryFill(u32 index, u32 intr_index);
