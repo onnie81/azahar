@@ -117,6 +117,7 @@ public:
         u64 host_busy_us = 0;
         u64 host_idle_us = 0;
         u64 items = 0;
+        std::array<u64, std::variant_size_v<GpuWork>> kind_us{};
     };
     /// Returns the counts since the last call.
     Stats TakeStats();
