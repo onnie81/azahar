@@ -16,6 +16,7 @@
 #include <vector>
 #include "common/common_types.h"
 #include "video_core/pica/front_end.h"
+#include "video_core/pica/stream_copy.h"
 #include "video_core/pica/regs_external.h"
 #include "video_core/pica/regs_lcd.h"
 
@@ -35,6 +36,7 @@ struct CommandList {
     std::vector<Pica::FrontEnd::Segment> segments;
     bool skip; ///< The right eye disabler drops it; only its interrupt delay is accounted.
     Pica::Footprint footprint; ///< Kept only for the access audit.
+    Pica::StreamCopy streams;  ///< Copied when queued, unless the work runs at once.
 };
 
 struct Fill {
