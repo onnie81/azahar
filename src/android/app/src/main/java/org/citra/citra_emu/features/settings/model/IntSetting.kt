@@ -14,6 +14,7 @@ enum class IntSetting(
     override val defaultValue: Int
 ) : AbstractSetting<Int> {
     FRAME_LIMIT(SettingKeys.frame_limit(), CitraSettings.SECTION_RENDERER, 100),
+    GPU_FRAMES_AHEAD(SettingKeys.gpu_frames_ahead(), CitraSettings.SECTION_RENDERER, 1),
     EMULATED_REGION(SettingKeys.region_value(), CitraSettings.SECTION_SYSTEM, -1),
     INIT_CLOCK(SettingKeys.init_clock(), CitraSettings.SECTION_SYSTEM, 0),
     CAMERA_INNER_FLIP(SettingKeys.camera_inner_flip(), CitraSettings.SECTION_CAMERA, 0),
@@ -123,6 +124,7 @@ enum class IntSetting(
 
     companion object {
         private val NOT_RUNTIME_EDITABLE = listOf(
+            GPU_FRAMES_AHEAD,
             EMULATED_REGION,
             INIT_CLOCK,
             GRAPHICS_API,

@@ -5,6 +5,8 @@
 #include <algorithm>
 #include <chrono>
 #include <codecvt>
+#include <condition_variable>
+#include <mutex>
 #include <optional>
 #include <thread>
 #include <dlfcn.h>
@@ -74,6 +76,7 @@
 #include "multiplayer.h"
 #include "video_core/debug_utils/debug_utils.h"
 #include "video_core/gpu.h"
+#include "video_core/gpu_queue.h"
 #include "video_core/renderer_base.h"
 
 namespace {
@@ -170,6 +173,13 @@ static jobject ToJavaCoreError(Core::System::ResultStatus result) {
     return env->GetStaticObjectField(
         core_error_class, env->GetStaticFieldID(core_error_class, name,
                                                 "Lorg/citra/citra_emu/NativeLibrary$CoreError;"));
+}
+
+static void WakeGpuHost() {
+    auto& system = Core::System::GetInstance();
+    if (system.IsPoweredOn()) {
+        system.GPU().WakeHost();
+    }
 }
 
 static bool HandleCoreError(Core::System::ResultStatus result, const std::string& details) {
@@ -320,6 +330,82 @@ static void WaitForEmulationSurfaces(std::unique_lock<std::recursive_mutex>& sur
     surface_cv.wait_for(surface_lock, std::chrono::seconds(2),
                         [] { return s_secondary_surface != nullptr; });
     surface_cv.wait(surface_lock, [] { return s_surface != nullptr; });
+}
+
+// Threaded GPU mode: this thread, which holds the graphics context, runs the GPU work, and the
+// guest runs on a thread of its own. Errors the guest meets are handled here, where the Java side
+// is reachable, while the guest waits.
+static Core::System::ResultStatus RunThreaded(Core::System& system) {
+    std::mutex error_mutex;
+    std::condition_variable error_handled;
+    std::optional<Core::System::ResultStatus> error;
+    std::atomic<bool> guest_done{false};
+    Core::System::ResultStatus exit_result = Core::System::ResultStatus::Success;
+
+    std::thread guest([&] {
+        system.RegisterCoreLoopThreadId();
+        while (!stop_run) {
+            if (pause_emulation) {
+                system.DSP().SetOutputPaused(true);
+                {
+                    std::unique_lock pause_lock{paused_mutex};
+                    running_cv.wait(pause_lock, [] { return !pause_emulation || stop_run; });
+                }
+                system.DSP().SetOutputPaused(false);
+                continue;
+            }
+            const auto result = system.RunLoop();
+            if (result == Core::System::ResultStatus::Success) {
+                continue;
+            }
+            std::unique_lock lock{error_mutex};
+            error = result;
+            system.GPU().WakeHost();
+            error_handled.wait(lock, [&] { return !error.has_value(); });
+            if (result == Core::System::ResultStatus::ShutdownRequested) {
+                break;
+            }
+        }
+        guest_done = true;
+        system.GPU().WakeHost();
+    });
+
+    const auto has_error = [&] {
+        std::scoped_lock lock{error_mutex};
+        return error.has_value();
+    };
+    while (!guest_done) {
+        system.GPU().RunHost([&] { return guest_done || has_error(); }, false);
+        std::unique_lock lock{error_mutex};
+        if (!error) {
+            continue;
+        }
+        const auto result = *error;
+        lock.unlock();
+        if (result == Core::System::ResultStatus::ShutdownRequested) {
+            exit_result = result;
+            stop_run = true;
+        } else {
+            auto* handler = InputManager::NDKMotionHandler();
+            if (handler) {
+                handler->DisableSensors();
+            }
+            if (!HandleCoreError(result, system.GetStatusDetails())) {
+                exit_result = Core::System::ResultStatus::ShutdownRequested;
+                stop_run = true;
+            }
+            handler = InputManager::NDKMotionHandler();
+            if (handler) {
+                handler->EnableSensors();
+            }
+        }
+        lock.lock();
+        error.reset();
+        error_handled.notify_all();
+    }
+    guest.join();
+    system.GPU().RunHost([] { return true; }, true);
+    return exit_result;
 }
 
 static Core::System::ResultStatus RunCitra(const std::string& filepath) {
@@ -487,6 +573,10 @@ static Core::System::ResultStatus RunCitra(const std::string& filepath) {
 
     if (opengl_windows) {
         present_thread = std::jthread(PresentLoop);
+    }
+
+    if (system.GPU().Mode() == VideoCore::GpuMode::Threaded) {
+        return RunThreaded(system);
     }
 
     system.RegisterCoreLoopThreadId();
@@ -955,6 +1045,7 @@ void Java_org_citra_citra_1emu_NativeLibrary_unPauseEmulation([[maybe_unused]] J
 void Java_org_citra_citra_1emu_NativeLibrary_pauseEmulation([[maybe_unused]] JNIEnv* env,
                                                             [[maybe_unused]] jobject obj) {
     pause_emulation = true;
+    WakeGpuHost();
     auto* handler = InputManager::NDKMotionHandler();
     if (handler) {
         handler->DisableSensors();
@@ -968,6 +1059,7 @@ void Java_org_citra_citra_1emu_NativeLibrary_stopEmulation([[maybe_unused]] JNIE
         return;
     }
     pause_emulation = false;
+    WakeGpuHost();
     if (window) {
         window->StopPresenting();
     }

@@ -2,6 +2,7 @@
 // Licensed under GPLv3 or any later version
 // Refer to the LICENSE.txt file included.
 
+#include <atomic>
 #include <chrono>
 #include <thread>
 #include <QApplication>
@@ -28,6 +29,7 @@
 #include "input_common/motion_emu.h"
 #include "video_core/custom_textures/custom_tex_manager.h"
 #include "video_core/gpu.h"
+#include "video_core/gpu_queue.h"
 #include "video_core/renderer_base.h"
 #include "video_core/renderer_software/renderer_software.h"
 
@@ -104,46 +106,66 @@ void EmuThread::run() {
         system.frame_limiter.WaitOnce();
     }
 
-    system.RegisterCoreLoopThreadId();
+    const auto run_guest = [this] {
+        system.RegisterCoreLoopThreadId();
 
-    // Holds whether the cpu was running during the last iteration,
-    // so that the DebugModeLeft signal can be emitted before the
-    // next execution step.
-    bool was_active = false;
-    while (!stop_run) {
-        if (running) {
-            if (!was_active)
-                emit DebugModeLeft();
+        // Holds whether the cpu was running during the last iteration,
+        // so that the DebugModeLeft signal can be emitted before the
+        // next execution step.
+        bool was_active = false;
+        while (!stop_run) {
+            if (running) {
+                if (!was_active)
+                    emit DebugModeLeft();
 
-            const Core::System::ResultStatus result = system.RunLoop();
-            if (result == Core::System::ResultStatus::ShutdownRequested) {
-                // Notify frontend we shutdown
-                emit ErrorThrown(result, "");
-                // End emulation execution
-                break;
-            }
-            if (result != Core::System::ResultStatus::Success) {
-                this->SetRunning(false);
-                emit ErrorThrown(result, system.GetStatusDetails());
-            }
+                const Core::System::ResultStatus result = system.RunLoop();
+                if (result == Core::System::ResultStatus::ShutdownRequested) {
+                    // Notify frontend we shutdown
+                    emit ErrorThrown(result, "");
+                    // End emulation execution
+                    break;
+                }
+                if (result != Core::System::ResultStatus::Success) {
+                    this->SetRunning(false);
+                    emit ErrorThrown(result, system.GetStatusDetails());
+                }
 
-            was_active = running || exec_step;
-            if (!was_active && !stop_run)
+                was_active = running || exec_step;
+                if (!was_active && !stop_run)
+                    emit DebugModeEntered();
+            } else if (exec_step) {
+                if (!was_active)
+                    emit DebugModeLeft();
+
+                exec_step = false;
+                [[maybe_unused]] const Core::System::ResultStatus result = system.SingleStep();
                 emit DebugModeEntered();
-        } else if (exec_step) {
-            if (!was_active)
-                emit DebugModeLeft();
+                yieldCurrentThread();
 
-            exec_step = false;
-            [[maybe_unused]] const Core::System::ResultStatus result = system.SingleStep();
-            emit DebugModeEntered();
-            yieldCurrentThread();
-
-            was_active = false;
-        } else {
-            std::unique_lock lock{running_mutex};
-            running_cv.wait(lock, [this] { return IsRunning() || exec_step || stop_run; });
+                was_active = false;
+            } else {
+                std::unique_lock lock{running_mutex};
+                running_cv.wait(lock, [this] { return IsRunning() || exec_step || stop_run; });
+            }
         }
+    };
+
+    if (system.GPU().Mode() == VideoCore::GpuMode::Threaded) {
+        // The GPU work runs here, where the graphics context is current, and the guest on a thread
+        // of its own.
+        std::atomic<bool> guest_done{false};
+        std::thread guest{[&] {
+            run_guest();
+            guest_done = true;
+            system.GPU().WakeHost();
+        }};
+        while (!guest_done) {
+            system.GPU().RunHost([&] { return guest_done.load(); }, false);
+        }
+        guest.join();
+        system.GPU().RunHost([] { return true; }, true);
+    } else {
+        run_guest();
     }
 
     // Shutdown the core emulation
