@@ -294,16 +294,17 @@ void GPU::SetInterruptHandler(Service::GSP::InterruptHandler handler) {
 }
 
 void GPU::FlushRegion(PAddr addr, u32 size) {
-    impl->queue.WaitFor(impl->queue.Push(Work::Flush{addr, size, false}));
+    impl->tracker.GuestRead(addr, size);
 }
 
 void GPU::InvalidateRegion(PAddr addr, u32 size) {
-    impl->queue.Push(Work::Invalidate{addr, size});
+    impl->tracker.GuestWrite(addr, size);
 }
 
 void GPU::ClearAll(bool flush) {
     impl->queue.WaitFor(
         impl->queue.Push(Work::Call{[this, flush] { impl->rasterizer->ClearAll(flush); }}));
+    impl->tracker.Clear();
 }
 
 Result GPU::Execute(const Service::GSP::Command& command) {
@@ -685,7 +686,7 @@ void GPU::SubmitCmdList(u32 index) {
     if (impl->audit) {
         work.footprint = walk.footprint;
     }
-    impl->queue.Push(std::move(work));
+    impl->tracker.Queued(walk.footprint, impl->queue.Push(std::move(work)));
     config.trigger[index] = 0;
 }
 
@@ -696,7 +697,7 @@ void GPU::MemoryFill(u32 index, u32 intr_index) {
         return;
     }
 
-    impl->queue.Push(Work::Fill{config});
+    impl->tracker.Queued(FillFootprint(config), impl->queue.Push(Work::Fill{config}));
 
     // Treat fill as texture transfer from VRAM
     u64 delay = DelayGenerator::CalculateDelayNanoseconds(
@@ -746,7 +747,10 @@ void GPU::MemoryTransfer() {
             DelayGenerator::GetCopyMode(config.IsInputVRAM(), config.IsOutputVRAM()), true,
             config.input_width * config.input_height * BytesPerPixel(config.input_format));
     }
-    impl->queue.Push(Work::Transfer{config, allowed});
+    const u64 seq = impl->queue.Push(Work::Transfer{config, allowed});
+    if (allowed) {
+        impl->tracker.Queued(TransferFootprint(config), seq);
+    }
 
     // Complete transfer.
     config.trigger.Assign(0);
@@ -761,7 +765,7 @@ void GPU::VBlankCallback(std::uintptr_t user_data, s64 cycles_late) {
     // Present renderered frame.
     Work::Present present{{}, impl->regs_lcd};
     std::copy_n(impl->regs.framebuffer_config, 2, present.framebuffers.begin());
-    impl->queue.Push(std::move(present));
+    impl->tracker.Queued(PresentFootprint(impl->regs), impl->queue.Push(std::move(present)));
     if (impl->queue.Mode() == GpuMode::Deferred) {
         impl->queue.Drain();
     }

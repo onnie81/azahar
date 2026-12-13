@@ -54,10 +54,11 @@ public:
     /// Sets the function to call for signalling GSP interrupts.
     void SetInterruptHandler(Service::GSP::InterruptHandler handler);
 
-    /// Notify rasterizer that any caches of the specified region should be flushed to Switch memory
+    /// The guest is about to read the region: what the GPU holds newer is written back first.
     void FlushRegion(PAddr addr, u32 size);
 
-    /// Notify rasterizer that any caches of the specified region should be invalidated
+    /// The guest is about to write the region: queued GPU work reading it finishes first, and the
+    /// GPU's copies of it are dropped.
     void InvalidateRegion(PAddr addr, u32 size);
 
     /// Flushes and invalidates all memory in the rasterizer cache and removes any leftover state.
