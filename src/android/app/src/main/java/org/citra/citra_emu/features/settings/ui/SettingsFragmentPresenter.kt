@@ -1294,6 +1294,29 @@ class SettingsFragmentPresenter(
                     BooleanSetting.USE_LIMIT_FRAMES_AHEAD_OF_GPU.defaultValue
                 )
             )
+            add(
+                SwitchSetting(
+                    editingSettings,
+                    BooleanSetting.GPU_THREAD,
+                    R.string.gpu_thread,
+                    R.string.gpu_thread_description,
+                    BooleanSetting.GPU_THREAD.key,
+                    BooleanSetting.GPU_THREAD.defaultValue
+                )
+            )
+            add(
+                SliderSetting(
+                    editingSettings,
+                    IntSetting.GPU_FRAMES_AHEAD,
+                    R.string.gpu_frames_ahead,
+                    R.string.gpu_frames_ahead_description,
+                    0,
+                    2,
+                    "",
+                    IntSetting.GPU_FRAMES_AHEAD.key,
+                    IntSetting.GPU_FRAMES_AHEAD.defaultValue.toFloat()
+                )
+            )
 
             // Disabled until custom texture implementation gets rewrite, current one overloads RAM
             // and crashes Citra.

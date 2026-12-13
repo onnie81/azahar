@@ -115,6 +115,7 @@ enum class BooleanSetting(
         CitraSettings.SECTION_RENDERER,
         false
     ),
+    GPU_THREAD(SettingKeys.gpu_thread(), CitraSettings.SECTION_RENDERER, false),
     USE_SKIP_DUPLICATE_FRAMES(
         SettingKeys.use_skip_duplicate_frames(),
         CitraSettings.SECTION_RENDERER,
@@ -176,6 +177,7 @@ enum class BooleanSetting(
 
     companion object {
         private val NOT_RUNTIME_EDITABLE = listOf(
+            GPU_THREAD,
             PLUGIN_LOADER,
             ALLOW_PLUGIN_LOADER,
             DELAY_START_LLE_MODULES,
