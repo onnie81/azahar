@@ -4,6 +4,7 @@
 
 #include <atomic>
 #include <condition_variable>
+#include <cstdlib>
 #include <list>
 #include <mutex>
 #include <thread>
@@ -70,6 +71,9 @@ namespace {
 class GuestThread {
 public:
     GuestThread() {
+        if (const char* ahead = std::getenv("AZAHAR_GPU_FRAMES_AHEAD")) {
+            frames_ahead = std::strtoul(ahead, nullptr, 10);
+        }
         LibRetro::SetAudioBuffered(true);
         thread = std::thread([this] { Run(); });
     }
@@ -91,7 +95,8 @@ public:
         LibRetro::SnapshotInput();
         {
             std::scoped_lock lock{mutex};
-            ++frames_allowed;
+            frames_allowed += primed ? 1 : 1 + frames_ahead;
+            primed = true;
             idle = false;
         }
         start.notify_all();
@@ -106,12 +111,15 @@ public:
     }
 
     /// Returns once the guest is between frames and the GPU work is done, which it runs meanwhile.
+    /// The guest starts its frames ahead again with the next frame.
     void WaitIdle() {
         auto& system = Core::System::GetInstance();
         if (system.IsPoweredOn()) {
             system.GPU().RunHost([this] { return idle.load(); }, true);
         }
         LibRetro::FlushAudio();
+        std::scoped_lock lock{mutex};
+        primed = false;
     }
 
 private:
@@ -146,6 +154,8 @@ private:
     std::mutex mutex;
     std::condition_variable start;
     bool stop = false;
+    bool primed = false;
+    u64 frames_ahead = 0;
     u64 frames_allowed = 0;
     std::atomic<bool> idle = true;
     std::atomic<Core::System::ResultStatus> result = Core::System::ResultStatus::Success;
@@ -331,10 +341,9 @@ void retro_run() {
         return;
     }
 
-    WaitForGuest();
-
     // Check to see if we actually have any config updates to process.
     if (LibRetro::HasUpdatedConfig()) {
+        WaitForGuest();
         LibRetro::ParseCoreOptions();
         Core::System::GetInstance().ApplySettings();
         emu_instance->emu_window->UpdateLayout();
@@ -352,6 +361,7 @@ void retro_run() {
     bool screen_swap_btn =
         !!LibRetro::CheckInput(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L3);
     if (screen_swap_btn != screen_swap_button_state) {
+        WaitForGuest();
         if (LibRetro::settings.swap_screen_mode == "Toggle") {
             if (!screen_swap_button_state)
                 screens_swapped = !screens_swapped;
