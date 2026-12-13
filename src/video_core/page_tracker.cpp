@@ -46,6 +46,17 @@ u64 Blocks(u16 begin, u16 end) {
     return upto & ~((u64{1} << first) - 1);
 }
 
+/// The blocks wholly inside [begin, end).
+u64 FullBlocks(u16 begin, u16 end) {
+    const u32 first = (begin + BlockSize - 1) / BlockSize;
+    const u32 last = end / BlockSize;
+    if (first >= last) {
+        return 0;
+    }
+    const u64 upto = last == 64 ? ~u64{0} : (u64{1} << last) - 1;
+    return upto & ~((u64{1} << first) - 1);
+}
+
 // Sorts ranges and joins those that overlap or touch.
 void Merge(const std::vector<Pica::MemoryRange>& ranges, std::vector<Pica::MemoryRange>& out) {
     out.assign(ranges.begin(), ranges.end());
@@ -204,12 +215,22 @@ void PageTracker::GuestRead(PAddr addr, u32 size) {
     }
     // The flush runs after all work queued before it, the page's writers included.
     stats.flushes++;
-    Wait(queue.Push(Work::Flush{Address(*first), (last - *first + 1) * PageSize, false}));
-    for (u32 index = *first; index <= last; ++index) {
-        if (pages[index].state == State::Dirty) {
-            pages[index].state = State::Shared;
+    Wait(queue.Push(Work::Flush{addr, size, false}));
+    Superseded(addr, size);
+}
+
+void PageTracker::Superseded(PAddr addr, u32 size) {
+    ForEachPage(addr, size, [&](u32 index) {
+        Page& page = pages[index];
+        if (page.state != State::Dirty) {
+            return;
         }
-    }
+        const auto [begin, end] = BytesInPage(index, addr, size);
+        page.dirty_blocks &= ~FullBlocks(begin, end);
+        if (page.dirty_blocks == 0) {
+            page.state = State::Shared;
+        }
+    });
 }
 
 bool PageTracker::HasDirty(PAddr addr, u32 size) {
@@ -241,10 +262,17 @@ void PageTracker::GuestWrite(PAddr addr, u32 size) {
     if (!first) {
         return;
     }
-    if (beside && !dirty) {
+    if (beside) {
         // The GPU's bytes in these pages are not in memory yet, so only the bytes written change.
         // Writes between two pieces of work share one invalidation, queued before the second.
         stats.writes_beside++;
+        if (dirty) {
+            // Work queued before the write could still flush the GPU's bytes over the guest's.
+            Wait(queue.Queued());
+            Superseded(addr, size);
+            AddBeside(addr, size);
+            return;
+        }
         if (copies == nullptr || last_reader <= queue.Completed()) {
             Wait(last_reader);
             AddBeside(addr, size);
@@ -276,11 +304,7 @@ void PageTracker::GuestWrite(PAddr addr, u32 size) {
     }
     const PAddr start = Address(*first);
     const u32 length = (last - *first + 1) * PageSize;
-    if (dirty) {
-        // Keeps the GPU's data around the bytes the guest writes, and covers every queued reader.
-        stats.flushes++;
-        Wait(queue.Push(Work::Flush{start, length, true}));
-    } else if (copies != nullptr && last_reader > queue.Completed()) {
+    if (copies != nullptr && last_reader > queue.Completed()) {
         stats.invalidates++;
         stats.copied_pages += length / PageSize;
         const u64 seq = queue.Push(Work::Invalidate{start, length});
