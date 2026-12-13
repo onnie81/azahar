@@ -78,6 +78,13 @@ PAddr PageTracker::Address(u32 index) const {
     return 0;
 }
 
+std::pair<u16, u16> PageTracker::BytesInPage(u32 index, PAddr addr, u32 size) const {
+    const u64 page = Address(index);
+    const u64 begin = std::max<u64>(addr, page);
+    const u64 end = std::min<u64>(static_cast<u64>(addr) + size, page + PageSize);
+    return {static_cast<u16>(begin - page), static_cast<u16>(end - page)};
+}
+
 template <typename F>
 void PageTracker::ForEachPage(PAddr addr, u32 size, F&& f) {
     if (size == 0) {
@@ -118,6 +125,14 @@ void PageTracker::Queued(const Pica::Footprint& footprint, u64 seq) {
                 const bool newly_trapped = page.state == State::Clean;
                 if (state == State::Dirty) {
                     page.last_write = seq;
+                    const auto [begin, end] = BytesInPage(index, range.addr, range.size);
+                    if (page.state != State::Dirty) {
+                        page.dirty_begin = begin;
+                        page.dirty_end = end;
+                    } else {
+                        page.dirty_begin = std::min(page.dirty_begin, begin);
+                        page.dirty_end = std::max(page.dirty_end, end);
+                    }
                 } else {
                     page.last_read = std::max(page.last_read, seq);
                 }
@@ -191,7 +206,12 @@ void PageTracker::GuestRead(PAddr addr, u32 size) {
     std::optional<u32> first;
     u32 last = 0;
     ForEachPage(addr, size, [&](u32 index) {
-        if (pages[index].state == State::Dirty) {
+        const Page& page = pages[index];
+        if (page.state != State::Dirty) {
+            return;
+        }
+        const auto [begin, end] = BytesInPage(index, addr, size);
+        if (begin < page.dirty_end && page.dirty_begin < end) {
             if (!first) {
                 first = index;
             }
