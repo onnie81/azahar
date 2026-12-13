@@ -20,6 +20,13 @@ namespace Pica {
  */
 class StreamCopy {
 public:
+    StreamCopy() = default;
+    ~StreamCopy();
+    StreamCopy(StreamCopy&&) noexcept = default;
+    StreamCopy& operator=(StreamCopy&&) noexcept = default;
+    StreamCopy(const StreamCopy&) = delete;
+    StreamCopy& operator=(const StreamCopy&) = delete;
+
     void Copy(Memory::MemorySystem& memory, const std::vector<MemoryRange>& ranges);
 
     /// The copy of [addr, addr + size), or nullptr when no copied range holds all of it.
