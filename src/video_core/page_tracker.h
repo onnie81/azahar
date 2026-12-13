@@ -65,6 +65,8 @@ public:
         return stats;
     }
 
+    bool trace = false;
+
 private:
     enum class State : u8 {
         Clean,
