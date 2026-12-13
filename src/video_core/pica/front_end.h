@@ -1,0 +1,110 @@
+// Copyright 2026 Citra Emulator Project / Azahar Emulator Project
+// Licensed under GPLv3 or any later version
+// Refer to the LICENSE.txt file included.
+
+#pragma once
+
+#include <vector>
+#include "common/common_types.h"
+#include "video_core/pica/pica_core.h"
+#include "video_core/pica/regs_internal.h"
+
+namespace Memory {
+class MemorySystem;
+}
+
+namespace Pica {
+
+/// A range of guest physical memory.
+struct MemoryRange {
+    PAddr addr;
+    u32 size;
+};
+
+/// The guest memory a GPU operation reads and writes.
+struct Footprint {
+    std::vector<MemoryRange> reads;
+    std::vector<MemoryRange> writes;
+
+    void AddRead(PAddr addr, u32 size);
+    void AddWrite(PAddr addr, u32 size);
+    void Clear() {
+        reads.clear();
+        writes.clear();
+    }
+};
+
+/**
+ * The guest's side of command lists. It walks each list with the same walker as PicaCore, so it
+ * holds the same registers and counts the same commands, and finds what the guest can observe
+ * without drawing: the P3D interrupts with their delays, the list segments the GPU reads and the
+ * guest memory every draw reads and writes.
+ */
+class FrontEnd {
+public:
+    explicit FrontEnd(Memory::MemorySystem& memory);
+
+    struct Segment {
+        PAddr addr;
+        std::vector<u32> words;
+    };
+
+    struct ListWalk {
+        std::vector<Segment> segments;
+        Footprint footprint;
+        std::vector<u64> interrupt_delays;
+        u32 draws = 0;
+
+        void Clear();
+    };
+
+    /// Walks the command list at addr, adding what it finds to walk.
+    void WalkList(PAddr addr, u32 size, ListWalk& walk);
+
+    /// Accounts for a list the GPU is told to skip, which still raises its interrupt.
+    void SkipList(ListWalk& walk);
+
+    /// Takes the registers and the pending delay of the back end, as after a state load.
+    void Sync(const RegsInternal& regs, const DelayGenerator& delay);
+
+    const RegsInternal& Registers() const {
+        return regs;
+    }
+
+private:
+    friend class CommandWalker<FrontEnd>;
+    PicaCore::CommandList& List() {
+        return cmd_list;
+    }
+    RegsInternal& RegFile() {
+        return regs;
+    }
+    DelayGenerator& Delay() {
+        return delay;
+    }
+    void MarkDirty(u32) {}
+    void MarkDirtyRange(u32, u32) {}
+    bool Debugging() const {
+        return false;
+    }
+    void OnRegWritten(u32, u32) {}
+    void OnRegProcessed(u32) {}
+    void HandleSpecialReg(u32 id, u32 value, bool& stop_requested);
+    void HandleSpecialRegBatch(u32 id, const u32* values, u32 count);
+
+    void Jump(u32 index);
+    void SubmitImmediate();
+    void AddDraw(bool is_indexed);
+    void AddFramebuffers();
+    void AddTextures();
+    void AddVertexArrays(bool is_indexed);
+
+    Memory::MemorySystem& memory;
+    RegsInternal regs{};
+    DelayGenerator delay{};
+    PicaCore::CommandList cmd_list{};
+    ListWalk* walk = nullptr;
+    u32 immediate_words = 0;
+};
+
+} // namespace Pica
