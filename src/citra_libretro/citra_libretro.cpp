@@ -2,7 +2,11 @@
 // Licensed under GPLv3 or any later version
 // Refer to the LICENSE.txt file included.
 
+#include <atomic>
+#include <condition_variable>
 #include <list>
+#include <mutex>
+#include <thread>
 #include <numeric>
 #include <vector>
 #include <math.h>
@@ -19,6 +23,7 @@
 #include "audio_core/libretro_input.h"
 #include "audio_core/libretro_sink.h"
 #include "video_core/gpu.h"
+#include "video_core/gpu_queue.h"
 #ifdef ENABLE_OPENGL
 #include "video_core/renderer_opengl/renderer_opengl.h"
 #endif
@@ -55,6 +60,99 @@
 #include <streams/file_stream_transforms.h>
 #endif
 
+namespace {
+
+/**
+ * Threaded GPU mode: the guest, the emulated CPU with the GPU front end, runs here a frame at a
+ * time, and the host thread of retro_run runs the GPU work meanwhile. The guest's input for a
+ * frame is taken before it starts, so the frames are the same as without the thread.
+ */
+class GuestThread {
+public:
+    GuestThread() {
+        LibRetro::SetAudioBuffered(true);
+        thread = std::thread([this] { Run(); });
+    }
+
+    ~GuestThread() {
+        WaitIdle();
+        {
+            std::scoped_lock lock{mutex};
+            stop = true;
+        }
+        start.notify_all();
+        thread.join();
+        LibRetro::SetAudioBuffered(false);
+    }
+
+    /// Runs a guest frame, and the GPU work until the frame is presented or the guest fails.
+    Core::System::ResultStatus RunFrame(EmuWindow_LibRetro& window) {
+        auto& system = Core::System::GetInstance();
+        LibRetro::SnapshotInput();
+        {
+            std::scoped_lock lock{mutex};
+            ++frames_allowed;
+            idle = false;
+        }
+        start.notify_all();
+        system.GPU().RunHost(
+            [this, &window] {
+                return window.FrameSubmitted() ||
+                       (idle && result != Core::System::ResultStatus::Success);
+            },
+            false);
+        LibRetro::FlushAudio();
+        return idle ? result.load() : Core::System::ResultStatus::Success;
+    }
+
+    /// Returns once the guest is between frames and the GPU work is done, which it runs meanwhile.
+    void WaitIdle() {
+        auto& system = Core::System::GetInstance();
+        if (system.IsPoweredOn()) {
+            system.GPU().RunHost([this] { return idle.load(); }, true);
+        }
+        LibRetro::FlushAudio();
+    }
+
+private:
+    void Run() {
+        Core::System::GetInstance().RegisterCoreLoopThreadId();
+        u64 frames_run = 0;
+        for (;;) {
+            {
+                std::unique_lock lock{mutex};
+                start.wait(lock, [&] { return stop || frames_allowed > frames_run; });
+                if (stop) {
+                    return;
+                }
+                ++frames_run;
+            }
+            auto& system = Core::System::GetInstance();
+            const u64 presents = system.GPU().Presents();
+            Core::System::ResultStatus status = Core::System::ResultStatus::Success;
+            while (system.GPU().Presents() == presents) {
+                status = system.RunLoop();
+                if (status != Core::System::ResultStatus::Success) {
+                    break;
+                }
+            }
+            result = status;
+            idle = true;
+            system.GPU().WakeHost();
+        }
+    }
+
+    std::thread thread;
+    std::mutex mutex;
+    std::condition_variable start;
+    bool stop = false;
+    u64 frames_allowed = 0;
+    std::atomic<bool> idle = true;
+    std::atomic<Core::System::ResultStatus> result = Core::System::ResultStatus::Success;
+};
+
+} // Anonymous namespace
+
 class CitraLibRetro {
 public:
     CitraLibRetro() : log_filter(Common::Log::Level::Debug) {}
@@ -64,9 +162,17 @@ public:
     bool game_loaded = false;
     bool first_run_loop = true;
     struct retro_hw_render_callback hw_render{};
+    std::unique_ptr<GuestThread> guest;
 };
 
 CitraLibRetro* emu_instance;
+
+/// Threaded GPU mode: the guest waits between frames, for the host to use the emulator.
+static void WaitForGuest() {
+    if (emu_instance->guest) {
+        emu_instance->guest->WaitIdle();
+    }
+}
 
 void retro_init() {
     emu_instance = new CitraLibRetro();
@@ -92,6 +198,7 @@ void retro_init() {
 
 void retro_deinit() {
     LOG_DEBUG(Frontend, "Shutting down core...");
+    emu_instance->guest.reset();
     if (Core::System::GetInstance().IsPoweredOn()) {
         Core::System::GetInstance().Shutdown();
     }
@@ -224,6 +331,8 @@ void retro_run() {
         return;
     }
 
+    WaitForGuest();
+
     // Check to see if we actually have any config updates to process.
     if (LibRetro::HasUpdatedConfig()) {
         LibRetro::ParseCoreOptions();
@@ -283,10 +392,15 @@ void retro_run() {
     if (emu_instance->first_run_loop) {
         emu_instance->first_run_loop = false;
         Core::System::GetInstance().RegisterCoreLoopThreadId();
+        if (Core::System::GetInstance().GPU().Mode() == VideoCore::GpuMode::Threaded &&
+            !emu_instance->guest) {
+            emu_instance->guest = std::make_unique<GuestThread>();
+        }
     }
 
     while (!emu_instance->emu_window->HasSubmittedFrame()) {
-        auto result = Core::System::GetInstance().RunLoop();
+        auto result = emu_instance->guest ? emu_instance->guest->RunFrame(*emu_instance->emu_window)
+                                          : Core::System::GetInstance().RunLoop();
 
         if (result != Core::System::ResultStatus::Success) {
             std::string errorContent = Core::System::GetInstance().GetStatusDetails();
@@ -492,6 +606,7 @@ static void context_reset() {
 
 static void context_destroy() {
     LOG_DEBUG(Frontend, "context_destroy");
+    WaitForGuest();
     if (emu_instance->game_loaded &&
         Settings::values.graphics_api.GetValue() == Settings::GraphicsAPI::OpenGL) {
         // Release the renderer's OpenGL resources
@@ -502,6 +617,7 @@ static void context_destroy() {
 
 void retro_reset() {
     LOG_DEBUG(Frontend, "retro_reset");
+    emu_instance->guest.reset();
     Core::System::GetInstance().Shutdown();
     emu_instance->game_loaded = do_load_game();
     emu_instance->first_run_loop = true;
@@ -644,6 +760,7 @@ bool retro_load_game(const struct retro_game_info* info) {
 
 void retro_unload_game() {
     LOG_DEBUG(Frontend, "Unloading game...");
+    emu_instance->guest.reset();
     Core::System::GetInstance().Shutdown();
 }
 
@@ -700,6 +817,7 @@ static bool DrainAsyncOperations(Core::System& system) {
 std::optional<std::vector<u8>> savestate = {};
 
 size_t retro_serialize_size() {
+    WaitForGuest();
     auto& system = Core::System::GetInstance();
     if (!system.IsPoweredOn())
         return 0;
@@ -730,6 +848,7 @@ bool retro_serialize(void* data, size_t size) {
 }
 
 bool retro_unserialize(const void* data, size_t size) {
+    WaitForGuest();
     auto& system = Core::System::GetInstance();
     if (!system.IsPoweredOn())
         return false;

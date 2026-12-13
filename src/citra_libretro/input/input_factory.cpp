@@ -27,7 +27,7 @@ public:
     explicit LibRetroButton(int joystick_, int button_) : joystick(joystick_), button(button_) {}
 
     bool GetStatus() const override {
-        return CheckInput((unsigned int)joystick, RETRO_DEVICE_JOYPAD, 0, (unsigned int)button) > 0;
+        return GuestInput((unsigned int)joystick, RETRO_DEVICE_JOYPAD, 0, (unsigned int)button) > 0;
     }
 
 private:
@@ -59,9 +59,9 @@ public:
 
     std::tuple<float, float> GetStatus() const override {
         auto axis_x =
-            (float)CheckInput((unsigned int)joystick, RETRO_DEVICE_ANALOG, (unsigned int)button, 0);
+            (float)GuestInput((unsigned int)joystick, RETRO_DEVICE_ANALOG, (unsigned int)button, 0);
         auto axis_y =
-            (float)CheckInput((unsigned int)joystick, RETRO_DEVICE_ANALOG, (unsigned int)button, 1);
+            (float)GuestInput((unsigned int)joystick, RETRO_DEVICE_ANALOG, (unsigned int)button, 1);
         return std::make_tuple(axis_x / INT16_MAX, -axis_y / INT16_MAX);
     }
 
