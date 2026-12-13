@@ -92,6 +92,8 @@ void PageTracker::ForEachPage(PAddr addr, u32 size, F&& f) {
 
 // Pages first to last are contiguous in one region: they come from one guest access or range.
 void PageTracker::SetTrapped(u32 first, u32 last, bool trapped) {
+    stats.traps++;
+    stats.trapped_pages += last - first + 1;
     memory.RasterizerMarkRegionCached(Address(first), (last - first + 1) * PageSize, trapped);
 }
 
@@ -141,6 +143,7 @@ void PageTracker::Queued(const Pica::Footprint& footprint, u64 seq) {
 }
 
 void PageTracker::GuestRead(PAddr addr, u32 size) {
+    stats.guest_reads++;
     std::optional<u32> first;
     u32 last = 0;
     ForEachPage(addr, size, [&](u32 index) {
@@ -165,6 +168,7 @@ void PageTracker::GuestRead(PAddr addr, u32 size) {
 }
 
 void PageTracker::GuestWrite(PAddr addr, u32 size) {
+    stats.guest_writes++;
     std::optional<u32> first;
     u32 last = 0;
     bool dirty = false;

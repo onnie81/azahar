@@ -110,6 +110,17 @@ public:
     /// Has RunHost check its condition again.
     void Wake();
 
+    /// Time and counts for measuring the threaded mode, in microseconds.
+    struct Stats {
+        u64 guest_waits = 0;
+        u64 guest_wait_us = 0;
+        u64 host_busy_us = 0;
+        u64 host_idle_us = 0;
+        u64 items = 0;
+    };
+    /// Returns the counts since the last call.
+    Stats TakeStats();
+
 private:
     bool OnHost() const;
     void RunUntil(u64 seq);
@@ -123,7 +134,7 @@ private:
     mutable std::mutex mutex;
     std::condition_variable changed;
     std::thread::id host_thread{};
-    bool running_on_host = false;
+    Stats stats;
 };
 
 } // namespace VideoCore
