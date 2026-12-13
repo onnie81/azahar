@@ -49,9 +49,17 @@ static void StepOverSamples(State& state, SampleQueue& input, u32 step_size, Ste
     const std::size_t remaining = output.size() - outputi;
     const std::size_t count = std::min(available, remaining);
 
-    // When both channels of every sample are equal, only one channel is computed.
-    const bool mono = std::all_of(samples.begin(), samples.end(),
-                                  [](const Sample& sample) { return sample[0] == sample[1]; });
+    // When both channels of every sample read are equal, only one channel is computed.
+    bool mono = false;
+    if (count > 0) {
+        const u64 last_position = state.fposition + (count - 1) * u64{step_size};
+        const auto first =
+            samples.begin() + static_cast<std::ptrdiff_t>(state.fposition / scale_factor);
+        const auto last = samples.begin() + static_cast<std::ptrdiff_t>(std::min<u64>(
+                                                last_position / scale_factor + 4, samples.size()));
+        mono =
+            std::all_of(first, last, [](const Sample& sample) { return sample[0] == sample[1]; });
+    }
     Sample* const out = output.data() + outputi;
     const u64 fposition =
         mono ? Resample<true>(samples.data(), state.fposition, step_size, count, out, fn)
