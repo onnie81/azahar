@@ -17,7 +17,12 @@ GpuQueue::~GpuQueue() = default;
 u64 GpuQueue::Push(GpuWork&& work) {
     if (mode == GpuMode::Off) {
         const u64 seq = ++queued;
+        const auto start = std::chrono::steady_clock::now();
         runner(work);
+        stats.host_busy_us += std::chrono::duration_cast<std::chrono::microseconds>(
+                                  std::chrono::steady_clock::now() - start)
+                                  .count();
+        stats.items++;
         completed = seq;
         return seq;
     }
