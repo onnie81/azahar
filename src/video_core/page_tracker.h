@@ -25,9 +25,12 @@ class PageCopies;
  * memory, and Dirty when the GPU may hold newer data. Pages that are not Clean trap guest
  * accesses, which come here before they reach memory:
  *
- *   guest read of a Dirty page's written bytes: wait for its last writer, flush it, Shared
- *   guest write of a Shared page:   wait for its last reader, invalidate it, Clean
- *   guest write of a Dirty page:    wait for its last reader and writer, flush and invalidate, Clean
+ *   guest read of a Dirty page's written bytes:  wait for its last writer, flush it, Shared
+ *   guest write of a Shared page:                wait for its last reader, invalidate it, Clean
+ *   guest write of a Dirty page's written bytes: wait for its last reader and writer, flush and
+ *                                                invalidate, Clean
+ *   guest write beside a Dirty page's written bytes: wait for its last reader, invalidate the
+ *                                                bytes written, stays Dirty
  *
  * Vertex and index arrays are not tracked: work that does not run at once reads a copy of them.
  *
@@ -69,6 +72,7 @@ public:
         u64 guest_reads = 0;
         u64 guest_writes = 0;
         u64 copied_pages = 0;
+        u64 writes_beside = 0;
     };
     const Stats& GetStats() const {
         return stats;
@@ -85,7 +89,9 @@ private:
         State state = State::Clean;
         u64 last_read = 0;
         u64 last_write = 0;
-        // The bytes of a Dirty page the GPU may have written, [dirty_begin, dirty_end).
+        // The bytes of a Dirty page the GPU may have written: in [dirty_begin, dirty_end) and in
+        // the 64-byte blocks of dirty_blocks, so one page can hold the ends of two buffers.
+        u64 dirty_blocks = 0;
         u16 dirty_begin = 0;
         u16 dirty_end = 0;
     };
@@ -94,6 +100,8 @@ private:
     PAddr Address(u32 index) const;
     /// The bytes of [addr, addr + size) in the page, as offsets in it.
     std::pair<u16, u16> BytesInPage(u32 index, PAddr addr, u32 size) const;
+    /// Whether the GPU may have written bytes of [addr, addr + size) in the page.
+    bool WrittenBytes(u32 index, PAddr addr, u32 size) const;
     void SetTrapped(u32 first, u32 last, bool trapped);
     void Wait(u64 seq);
     template <typename F>
