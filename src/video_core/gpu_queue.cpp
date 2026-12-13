@@ -19,9 +19,11 @@ u64 GpuQueue::Push(GpuWork&& work) {
         const u64 seq = ++queued;
         const auto start = std::chrono::steady_clock::now();
         runner(work);
-        stats.host_busy_us += std::chrono::duration_cast<std::chrono::microseconds>(
-                                  std::chrono::steady_clock::now() - start)
-                                  .count();
+        const u64 busy = std::chrono::duration_cast<std::chrono::microseconds>(
+                             std::chrono::steady_clock::now() - start)
+                             .count();
+        stats.host_busy_us += busy;
+        stats.kind_us[work.index()] += busy;
         stats.items++;
         completed = seq;
         return seq;
@@ -77,8 +79,15 @@ void GpuQueue::RunUntil(u64 seq) {
         GpuWork work = std::move(pending.front());
         pending.pop_front();
         lock.unlock();
+        const auto start = std::chrono::steady_clock::now();
         runner(work);
+        const u64 busy = std::chrono::duration_cast<std::chrono::microseconds>(
+                             std::chrono::steady_clock::now() - start)
+                             .count();
         lock.lock();
+        stats.host_busy_us += busy;
+        stats.kind_us[work.index()] += busy;
+        stats.items++;
         ++completed;
         changed.notify_all();
     }
@@ -107,6 +116,7 @@ void GpuQueue::RunHost(const std::function<bool()>& done, bool drain) {
         const auto busy = us(Clock::now() - busy_start);
         lock.lock();
         stats.host_busy_us += busy;
+        stats.kind_us[work.index()] += busy;
         stats.items++;
         ++completed;
         changed.notify_all();
