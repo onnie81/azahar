@@ -6,6 +6,7 @@
 #include <array>
 #include "core/memory.h"
 #include "video_core/gpu_queue.h"
+#include "video_core/page_copies.h"
 #include "video_core/page_tracker.h"
 
 namespace VideoCore {
@@ -191,7 +192,6 @@ void PageTracker::GuestWrite(PAddr addr, u32 size) {
     std::optional<u32> first;
     u32 last = 0;
     bool dirty = false;
-    bool shared = false;
     u64 last_reader = 0;
     ForEachPage(addr, size, [&](u32 index) {
         const Page& page = pages[index];
@@ -203,7 +203,6 @@ void PageTracker::GuestWrite(PAddr addr, u32 size) {
         }
         last = index;
         dirty |= page.state == State::Dirty;
-        shared |= page.state == State::Shared;
         last_reader = std::max(last_reader, page.last_read);
     });
     if (!first) {
@@ -215,12 +214,15 @@ void PageTracker::GuestWrite(PAddr addr, u32 size) {
         // Keeps the GPU's data around the bytes the guest writes, and covers every queued reader.
         stats.flushes++;
         Wait(queue.Push(Work::Flush{start, length, true}));
+    } else if (copies != nullptr && last_reader > queue.Completed()) {
+        stats.invalidates++;
+        stats.copied_pages += length / PageSize;
+        const u64 seq = queue.Push(Work::Invalidate{start, length});
+        copies->Add(start, {memory.GetPhysicalPointer(start), length}, seq);
     } else {
         Wait(last_reader);
-        if (shared) {
-            stats.invalidates++;
-            queue.Push(Work::Invalidate{start, length});
-        }
+        stats.invalidates++;
+        queue.Push(Work::Invalidate{start, length});
     }
     std::optional<u32> run_first;
     u32 run_last = 0;

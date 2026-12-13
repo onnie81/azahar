@@ -17,6 +17,7 @@ class MemorySystem;
 namespace VideoCore {
 
 class GpuQueue;
+class PageCopies;
 
 /**
  * Which guest pages the GPU holds a copy of, and what the guest must wait for before touching
@@ -50,6 +51,12 @@ public:
     /// Forgets every page, once the GPU has dropped all it held.
     void Clear();
 
+    /// With copies, a guest write of pages that queued work still reads copies them and goes on
+    /// instead of waiting for that work.
+    void SetCopies(PageCopies* copies_) {
+        copies = copies_;
+    }
+
     struct Stats {
         u64 flushes = 0;
         u64 invalidates = 0;
@@ -58,6 +65,7 @@ public:
         u64 trapped_pages = 0;
         u64 guest_reads = 0;
         u64 guest_writes = 0;
+        u64 copied_pages = 0;
     };
     const Stats& GetStats() const {
         return stats;
@@ -92,6 +100,7 @@ private:
     GpuQueue& queue;
     std::vector<Page> pages;
     std::vector<Pica::MemoryRange> merged;
+    PageCopies* copies = nullptr;
     Stats stats;
 };
 
