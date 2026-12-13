@@ -95,6 +95,11 @@ public:
     /// Queues work and returns its number.
     u64 Push(GpuWork&& work);
 
+    /// Runs on the guest at the start of each Push, before the work gets its number.
+    void SetBeforePush(std::function<void()> hook) {
+        before_push = std::move(hook);
+    }
+
     /// Returns once the item numbered seq and all before it are done.
     void WaitFor(u64 seq);
 
@@ -132,6 +137,8 @@ private:
 
     GpuMode mode;
     Runner runner;
+    std::function<void()> before_push;
+    bool in_before_push = false;
     std::deque<GpuWork> pending;
     u64 queued = 0;
     std::atomic<u64> completed = 0;
