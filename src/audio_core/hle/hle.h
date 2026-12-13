@@ -63,6 +63,9 @@ public:
 
     static constexpr const char* TickEventName = "AudioCore::DspHle::tick_event";
 
+    /// Reads the next state loaded as one of save state version 1, from 2127 and earlier.
+    void LoadNextStateAsLegacy();
+
 private:
     struct Impl;
     friend struct Impl;

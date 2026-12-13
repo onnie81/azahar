@@ -17,6 +17,7 @@
 #include "audio_core/hle/common.h"
 #include "audio_core/hle/decoder.h"
 #include "audio_core/hle/hle.h"
+#include "audio_core/hle/legacy_state.h"
 #include "audio_core/hle/mixers.h"
 #include "audio_core/hle/shared_memory.h"
 #include "audio_core/hle/source.h"
@@ -30,6 +31,7 @@
 #include "common/settings.h"
 #include "core/core.h"
 #include "core/core_timing.h"
+#include "core/hle/service/cfg/cfg_defaults.h"
 
 using InterruptType = Service::DSP::InterruptType;
 
@@ -71,6 +73,10 @@ public:
 
     void SetSurroundFilters(const HLE::Surround::Filters& filters) {
         mixers.SetSurroundFilters(filters);
+    }
+
+    void LoadNextStateAsLegacy() {
+        load_legacy_state = true;
     }
 
 private:
@@ -132,8 +138,50 @@ private:
 
     std::function<void(Service::DSP::InterruptType type, DspPipe pipe)> interrupt_handler{};
 
+    bool load_legacy_state = false;
+    bool finish_legacy_load = false;
+    /// The memory a version 1 state saved while the DSP slept restores at the wakeup.
+    std::unique_ptr<HLE::DspMemory> legacy_wake_memory;
+
+    /// Version 1 states do not have the surround filters. Those of their configuration are not
+    /// read, as a missing block would be created and the configuration written to the NAND.
+    static HLE::Surround::Filters LegacySurroundFilters() {
+        HLE::Surround::Filters filters{};
+        const auto defaults =
+            Service::CFG::GetDefaultConfigBlock(Service::CFG::_3dFiltersBlockID).data;
+        std::copy_n(defaults.begin(), std::min(defaults.size(), filters.size()), filters.begin());
+        return filters;
+    }
+
+    template <class Archive>
+    void LoadLegacyState(Archive& ar) {
+        auto legacy = std::make_unique<HLE::Legacy::Dsp>();
+        legacy->Load(ar);
+        dsp_state = legacy->dsp_state;
+        pipe_data = legacy->pipe_data;
+        pending_stop = legacy->sleep_pending ? PendingStop::Sleep : PendingStop::None;
+        reply_frames = legacy->sleep_reply_frames;
+        for (std::size_t i = 0; i < sources.size(); i++) {
+            sources[i].LoadLegacyState(legacy->sources[i]);
+        }
+        mixers.SetSurroundFilters(LegacySurroundFilters());
+        mixers.LoadLegacyState(legacy->mixers);
+        finish_legacy_load = true;
+        legacy_wake_memory.reset();
+        if (dsp_state == DspState::Sleeping) {
+            legacy_wake_memory = std::make_unique<HLE::DspMemory>(legacy->backup_dsp_memory);
+        }
+    }
+
     template <class Archive>
     void serialize(Archive& ar, const unsigned int) {
+        if constexpr (Archive::is_loading::value) {
+            if (load_legacy_state) {
+                load_legacy_state = false;
+                LoadLegacyState(ar);
+                return;
+            }
+        }
         ar & dsp_state;
         ar & pipe_data;
         ar & pending_stop;
@@ -398,6 +446,15 @@ void DspHle::Impl::FinishPendingStop() {
 }
 
 void DspHle::Impl::Wakeup() {
+    if (legacy_wake_memory) {
+        // A version 1 state saved while the DSP slept wakes as it slept then: its memory is put
+        // back, and the sources and mixers stay as they are.
+        dsp_memory->raw_memory = legacy_wake_memory->raw_memory;
+        legacy_wake_memory.reset();
+        aac_decoder->Reset();
+        ResetPipes();
+        return;
+    }
     HLE::DspSleepState sleep_state;
     std::memcpy(&sleep_state, &dsp_memory->region_0.dsp_status, sizeof(sleep_state));
     // The firmware clears these structures of both regions, as on initialize.
@@ -480,6 +537,15 @@ StereoFrame16 DspHle::Impl::GenerateCurrentFrame() {
     HLE::SharedMemory& write = WriteRegion();
 
     HLE::IntermediateMixes intermediate_mixes;
+
+    if (finish_legacy_load) {
+        finish_legacy_load = false;
+        for (std::size_t i = 0; i < HLE::num_sources; i++) {
+            sources[i].FinishLegacyLoad(read.source_configurations.config[i],
+                                        write.source_configurations.config[i]);
+        }
+        mixers.FinishLegacyLoad(read, write);
+    }
 
     // Generate intermediate mixes
     for (std::size_t i = 0; i < HLE::num_sources; i++) {
@@ -614,6 +680,10 @@ void DspHle::LoadComponent(std::span<const u8> component_data, std::span<const u
             Service_DSP, "Structures hash: {:#018x}",
             Common::ComputeHash64<Common::HashAlgo64::CityHash>(component_data.data() + 0x340, 60));
     }
+}
+
+void DspHle::LoadNextStateAsLegacy() {
+    impl->LoadNextStateAsLegacy();
 }
 
 void DspHle::UnloadComponent() {

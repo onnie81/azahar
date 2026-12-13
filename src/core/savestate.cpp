@@ -11,6 +11,7 @@
 #include "common/archives.h"
 #include "common/file_util.h"
 #include "common/logging/log.h"
+#include "common/scope_exit.h"
 #include "common/scm_rev.h"
 #include "common/swap.h"
 #include "common/zstd_compression.h"
@@ -257,6 +258,8 @@ void System::LoadStateData(std::span<const u8> compressed) {
     // Stream-decompress directly into the archive to avoid holding the full state in RAM.
     Common::Compression::ZstdInputStreambuf buffer{compressed};
     std::istream stream{&buffer};
+    loading_stream = &buffer;
+    SCOPE_EXIT({ loading_stream = nullptr; });
     iarchive ia{stream};
     ia&* this;
 }

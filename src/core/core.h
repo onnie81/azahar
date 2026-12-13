@@ -7,6 +7,7 @@
 #include <atomic>
 #include <chrono>
 #include <functional>
+#include <iosfwd>
 #include <memory>
 #include <mutex>
 #include <span>
@@ -632,6 +633,11 @@ private:
     int override_gdb_port = -1;
 
     std::thread::id core_loop_thread_id{};
+
+    /// The stream of the state being loaded, to look ahead where its layout is not versioned.
+    std::streambuf* loading_stream = nullptr;
+    /// Whether the state being loaded is of a Thor build of version 2.
+    bool HasThorDspField() const;
 
     friend class boost::serialization::access;
     template <typename Archive>
