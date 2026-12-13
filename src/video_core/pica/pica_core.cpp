@@ -2,6 +2,7 @@
 // Licensed under GPLv3 or any later version
 // Refer to the LICENSE.txt file included.
 
+#include <chrono>
 #include "common/arch.h"
 #include "common/archives.h"
 #include "common/microprofile.h"
@@ -699,8 +700,16 @@ void PicaCore::DrawArrays(bool is_indexed) {
     delay_generator.AddVertices(regs.internal.pipeline.num_vertices,
                                 regs.internal.pipeline.triangle_topology);
 
+    using Clock = std::chrono::steady_clock;
+    const auto us = [](Clock::time_point start) {
+        return static_cast<u64>(
+            std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - start).count());
+    };
+    const auto start = Clock::now();
+
     // Attempt to use hardware vertex shaders if possible.
     if (accelerate_draw && rasterizer->AccelerateDrawBatch(is_indexed)) {
+        hw_draw_us.fetch_add(us(start), std::memory_order_relaxed);
         return;
     }
 
@@ -709,6 +718,7 @@ void PicaCore::DrawArrays(bool is_indexed) {
 
     // Draw emitted triangles.
     rasterizer->DrawTriangles();
+    sw_draw_us.fetch_add(us(start), std::memory_order_relaxed);
 
     if (debug_context) {
         debug_context->OnEvent(DebugContext::Event::FinishedPrimitiveBatch, nullptr);
