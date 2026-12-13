@@ -71,6 +71,7 @@ namespace {
 class GuestThread {
 public:
     GuestThread() {
+        frames_ahead = Settings::values.gpu_frames_ahead.GetValue();
         if (const char* ahead = std::getenv("AZAHAR_GPU_FRAMES_AHEAD")) {
             frames_ahead = std::strtoul(ahead, nullptr, 10);
         }

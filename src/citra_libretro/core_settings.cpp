@@ -65,6 +65,8 @@ static constexpr const char* texture_filter = citra_setting(BaseKeys::texture_fi
 static constexpr const char* texture_sampling = citra_setting(BaseKeys::texture_sampling);
 static constexpr const char* custom_textures = citra_setting(BaseKeys::custom_textures);
 static constexpr const char* dump_textures = citra_setting(BaseKeys::dump_textures);
+static constexpr const char* gpu_thread = citra_setting(BaseKeys::gpu_thread);
+static constexpr const char* gpu_frames_ahead = citra_setting(BaseKeys::gpu_frames_ahead);
 } // namespace graphics
 
 namespace layout {
@@ -314,6 +316,35 @@ static constexpr retro_core_option_v2_definition option_definitions[] = {
             { nullptr, nullptr }
         },
         "auto"
+    },
+    {
+        config::graphics::gpu_thread,
+        "GPU Thread",
+        "GPU Thread",
+        "Runs the GPU work on its own thread. Takes effect when a game starts.",
+        nullptr,
+        config::category::graphics,
+        {
+            { config::enabled, "Enabled" },
+            { config::disabled, "Disabled" },
+            { nullptr, nullptr }
+        },
+        config::disabled
+    },
+    {
+        config::graphics::gpu_frames_ahead,
+        "GPU Thread Frames Ahead",
+        "GPU Thread Frames Ahead",
+        "Frames the emulated CPU may run ahead of the GPU thread. Each frame adds a frame of "
+        "latency. Takes effect when a game starts.",
+        nullptr,
+        config::category::graphics,
+        {
+            { "0", "0" },
+            { "1", "1" },
+            { nullptr, nullptr }
+        },
+        "0"
     },
     {
         config::graphics::use_hw_shader,
@@ -981,6 +1012,12 @@ static void ParseGraphicsOptions(void) {
 
     Settings::values.use_hw_shader = LibRetro::FetchVariable(config::graphics::use_hw_shader,
                                                              config::enabled) == config::enabled;
+
+    Settings::values.gpu_thread =
+        LibRetro::FetchVariable(config::graphics::gpu_thread, config::disabled) == config::enabled;
+    Settings::values.gpu_frames_ahead = static_cast<u32>(
+        std::strtoul(LibRetro::FetchVariable(config::graphics::gpu_frames_ahead, "0").c_str(),
+                     nullptr, 10));
 
     Settings::values.use_shader_jit =
 #ifdef IOS
