@@ -48,6 +48,7 @@
 #include "common/logging/filter.h"
 #include "common/settings.h"
 #include "common/string_util.h"
+#include "common/thread.h"
 #include "core/core.h"
 #include "core/frontend/applets/default_applets.h"
 #include "core/frontend/image_interface.h"
@@ -126,6 +127,7 @@ public:
 
 private:
     void Run() {
+        Common::SetCurrentThreadName("GuestCPU");
         Core::System::GetInstance().RegisterCoreLoopThreadId();
         u64 frames_run = 0;
         for (;;) {
