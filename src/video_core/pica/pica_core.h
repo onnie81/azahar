@@ -145,6 +145,7 @@ public:
     }
 
     /// Time spent in hardware and software draws, in microseconds, for the GPU statistics.
+    bool measure = false;
     std::atomic<u64> hw_draw_us = 0;
     std::atomic<u64> sw_draw_us = 0;
     /// Software vertex shader runs split across the vertex workers, and run in order.

@@ -702,11 +702,13 @@ void PicaCore::DrawArrays(bool is_indexed) {
                                 regs.internal.pipeline.triangle_topology);
 
     using Clock = std::chrono::steady_clock;
-    const auto us = [](Clock::time_point start) {
-        return static_cast<u64>(
-            std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - start).count());
+    const auto start = measure ? Clock::now() : Clock::time_point{};
+    const auto us = [this](Clock::time_point from) {
+        return measure ? static_cast<u64>(std::chrono::duration_cast<std::chrono::microseconds>(
+                                              Clock::now() - from)
+                                              .count())
+                       : u64{0};
     };
-    const auto start = Clock::now();
 
     // Attempt to use hardware vertex shaders if possible.
     if (accelerate_draw && rasterizer->AccelerateDrawBatch(is_indexed)) {
