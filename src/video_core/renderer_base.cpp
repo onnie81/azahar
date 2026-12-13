@@ -55,8 +55,6 @@ void RendererBase::EndFrame() {
 #endif
     current_frame++;
 
-    system.perf_stats->EndSystemFrame();
-
     render_window.PollEvents();
 
     // Wait for the GPU to finish and to be at most one game frame behind.
@@ -69,7 +67,10 @@ void RendererBase::EndFrame() {
             LimitFramesAheadOfGpu();
         }
     }
+}
 
+void EndGuestFrame(Core::System& system) {
+    system.perf_stats->EndSystemFrame();
     system.ProcessPendingWork(Core::WorkPoint::FrameEnd);
     system.frame_limiter.DoFrameLimiting(system.CoreTiming().GetGlobalTimeUs());
 
