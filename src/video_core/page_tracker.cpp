@@ -33,6 +33,7 @@ constexpr u32 TotalPages =
     (Memory::FCRAM_N3DS_SIZE + Memory::VRAM_SIZE + Memory::N3DS_EXTRA_RAM_SIZE) / PageSize;
 
 constexpr u32 BlockSize = PageSize / 64;
+constexpr std::size_t MaxBeside = 32;
 
 // The 64-byte blocks [begin, end) of a page touches.
 u64 Blocks(u16 begin, u16 end) {
@@ -244,6 +245,15 @@ void PageTracker::GuestWrite(PAddr addr, u32 size) {
         // The GPU's bytes in these pages are not in memory yet, so only the bytes written change.
         // Writes between two pieces of work share one invalidation, queued before the second.
         stats.writes_beside++;
+        if (copies == nullptr || last_reader <= queue.Completed()) {
+            Wait(last_reader);
+            AddBeside(addr, size);
+            return;
+        }
+        // Queued work still reads these pages: it gets a copy of the bytes as they were.
+        if (pending_beside.size() >= MaxBeside) {
+            PushWritesBeside();
+        }
         const u64 end = static_cast<u64>(addr) + size;
         bool overlaps = false;
         for (const auto& range : pending_beside) {
@@ -253,23 +263,15 @@ void PageTracker::GuestWrite(PAddr addr, u32 size) {
             }
             overlaps |= addr < range_end && range.addr < end;
         }
-        const bool copy = copies != nullptr && last_reader > queue.Completed();
-        if (!copy) {
-            Wait(last_reader);
-        }
         if (overlaps) {
             // Part of it was written since the last work: queued after those writes, their copies
             // of the old bytes win over this one.
             const u64 seq = queue.Push(Work::Invalidate{addr, size});
-            if (copy) {
-                copies->Add(addr, {memory.GetPhysicalPointer(addr), size}, seq);
-            }
+            copies->Add(addr, {memory.GetPhysicalPointer(addr), size}, seq);
             return;
         }
-        if (copy) {
-            copies->Add(addr, {memory.GetPhysicalPointer(addr), size}, queue.Queued() + 1);
-        }
-        pending_beside.push_back({addr, size});
+        copies->Add(addr, {memory.GetPhysicalPointer(addr), size}, queue.Queued() + 1);
+        AddBeside(addr, size);
         return;
     }
     const PAddr start = Address(*first);
@@ -308,6 +310,25 @@ void PageTracker::GuestWrite(PAddr addr, u32 size) {
     if (run_first) {
         SetTrapped(*run_first, run_last, false);
     }
+}
+
+void PageTracker::AddBeside(PAddr addr, u32 size) {
+    const u64 end = static_cast<u64>(addr) + size;
+    const std::size_t count = pending_beside.size();
+    for (std::size_t i = count; i > 0 && i + 4 > count; --i) {
+        auto& range = pending_beside[i - 1];
+        const u64 range_end = static_cast<u64>(range.addr) + range.size;
+        if (addr <= range_end && range.addr <= end) {
+            const PAddr low = std::min(range.addr, addr);
+            range.size = static_cast<u32>(std::max(range_end, end) - low);
+            range.addr = low;
+            return;
+        }
+    }
+    if (count >= MaxBeside) {
+        PushWritesBeside();
+    }
+    pending_beside.push_back({addr, size});
 }
 
 void PageTracker::PushWritesBeside() {
