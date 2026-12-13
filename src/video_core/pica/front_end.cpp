@@ -4,6 +4,7 @@
 
 #include <cstring>
 #include <span>
+#include <utility>
 #include "common/logging/log.h"
 #include "common/math_util.h"
 #include "core/memory.h"
@@ -132,6 +133,8 @@ FrontEnd::RenderPropertiesGuess FrontEnd::GuessRenderProperties(PAddr addr, u32 
 
 void FrontEnd::WalkList(PAddr addr, u32 size, ListWalk& walk_) {
     walk = &walk_;
+    framebuffers_added = false;
+    textures_added = false;
     auto& segment = walk->segments.emplace_back(Segment{addr, {}});
     segment.words.resize(size / sizeof(u32));
     guest_read(addr, size);
@@ -145,6 +148,19 @@ void FrontEnd::WalkList(PAddr addr, u32 size, ListWalk& walk_) {
 
 void FrontEnd::SkipList(ListWalk& walk_) {
     walk_.interrupt_delays.push_back(delay.CalculateAndResetDelay());
+}
+
+void FrontEnd::MarkDirtyRange(u32 id, u32 count) {
+    constexpr u32 texturing = PICA_REG_INDEX(texturing);
+    constexpr u32 texturing_end = texturing + sizeof(TexturingRegs) / sizeof(u32);
+    constexpr u32 framebuffer = PICA_REG_INDEX(framebuffer);
+    constexpr u32 framebuffer_end = framebuffer + sizeof(FramebufferRegs) / sizeof(u32);
+    if (id < texturing_end && id + count > texturing) {
+        textures_added = false;
+    }
+    if (id < framebuffer_end && id + count > framebuffer) {
+        framebuffers_added = false;
+    }
 }
 
 void FrontEnd::HandleSpecialReg(u32 id, u32 value, bool& stop_requested) {
@@ -234,6 +250,9 @@ void FrontEnd::AddDraw(bool is_indexed) {
 // Conservative versions of the rasterizers' choice of framebuffers: a buffer they may use is
 // read and written.
 void FrontEnd::AddFramebuffers() {
+    if (std::exchange(framebuffers_added, true)) {
+        return;
+    }
     const auto& fb = regs.framebuffer;
     const auto& config = fb.framebuffer;
     const u32 pixels = config.GetWidth() * config.GetHeight();
@@ -258,6 +277,9 @@ void FrontEnd::AddFramebuffers() {
 }
 
 void FrontEnd::AddTextures() {
+    if (std::exchange(textures_added, true)) {
+        return;
+    }
     using TextureType = TexturingRegs::TextureConfig::TextureType;
     const auto add = [this](PAddr addr, u32 width, u32 height, u32 levels,
                             TexturingRegs::TextureFormat format) {
