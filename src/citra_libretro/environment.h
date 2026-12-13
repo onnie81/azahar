@@ -28,6 +28,19 @@ void UploadVideoFrame(const void* data, unsigned width, unsigned height, size_t 
 /// @see retro_input_poll_t
 void PollInput();
 
+/// The input the guest reads: in threaded mode, the snapshot the host took for its frame.
+int16_t GuestInput(unsigned port, unsigned device, unsigned index, unsigned id);
+
+/// Threaded mode, on the host: takes the input of the next guest frame.
+void SnapshotInput();
+
+/// Threaded mode: audio is kept until the host flushes it, the frontend's callbacks being for the
+/// host thread alone.
+void SetAudioBuffered(bool buffered);
+
+/// Hands the kept audio to the frontend, on the host.
+void FlushAudio();
+
 /// Gets the sensor interface for motion input
 bool GetSensorInterface(struct retro_sensor_interface* sensor_interface);
 

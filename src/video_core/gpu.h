@@ -35,6 +35,8 @@ class EmuWindow;
 
 namespace VideoCore {
 
+enum class GpuMode : u8;
+
 /// Measured on hardware to be 2240568 timer cycles or 4481136 ARM11 cycles
 constexpr u64 FRAME_TICKS = 4481136ull;
 
@@ -102,6 +104,25 @@ public:
 
     /// Returns once all queued GPU work is done, for callers that use the renderer or PicaCore.
     void Drain();
+
+    /// Where the GPU work runs.
+    [[nodiscard]] GpuMode Mode() const;
+
+    /// Threaded mode, on the host thread: runs GPU work until done() holds, with drain also until
+    /// nothing is queued. See GpuQueue::RunHost.
+    void RunHost(const std::function<bool()>& done, bool drain);
+
+    /// Has RunHost check its condition again.
+    void WakeHost();
+
+    /// The number of frames the guest has presented.
+    [[nodiscard]] u64 Presents() const;
+
+    /// Whether loading the disk resources of the program crashed before, as the rasterizer says.
+    bool DiskResourcesLoadCrashed(u64 program_id);
+
+    /// Switches the rasterizer to the disk resources of the program, in order with the GPU work.
+    void SwitchDiskResources(u64 program_id);
 
 #ifdef ENABLE_FREECAM
     /// Sets the free camera transform, a transform matrix applied to the position

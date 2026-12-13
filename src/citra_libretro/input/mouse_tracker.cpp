@@ -103,16 +103,16 @@ void MouseTracker::Update(int bufferWidth, int bufferHeight,
     bool wasMoved = false;
 
     if (LibRetro::settings.enable_mouse_touchscreen) {
-        state |= LibRetro::CheckInput(0, RETRO_DEVICE_MOUSE, 0, RETRO_DEVICE_ID_MOUSE_LEFT);
+        state |= LibRetro::GuestInput(0, RETRO_DEVICE_MOUSE, 0, RETRO_DEVICE_ID_MOUSE_LEFT);
     }
 
     if (LibRetro::settings.enable_touch_touchscreen) {
-        state |= LibRetro::CheckInput(0, RETRO_DEVICE_POINTER, 0, RETRO_DEVICE_ID_POINTER_PRESSED);
+        state |= LibRetro::GuestInput(0, RETRO_DEVICE_POINTER, 0, RETRO_DEVICE_ID_POINTER_PRESSED);
     }
 
     if (state == true) {
-        auto pointerX = LibRetro::CheckInput(0, RETRO_DEVICE_POINTER, 0, RETRO_DEVICE_ID_POINTER_X);
-        auto pointerY = LibRetro::CheckInput(0, RETRO_DEVICE_POINTER, 0, RETRO_DEVICE_ID_POINTER_Y);
+        auto pointerX = LibRetro::GuestInput(0, RETRO_DEVICE_POINTER, 0, RETRO_DEVICE_ID_POINTER_X);
+        auto pointerY = LibRetro::GuestInput(0, RETRO_DEVICE_POINTER, 0, RETRO_DEVICE_ID_POINTER_Y);
         auto newX = static_cast<int>((pointerX + 0x7fff) / (float)(0x7fff * 2) * bufferWidth);
         auto newY = static_cast<int>((pointerY + 0x7fff) / (float)(0x7fff * 2) * bufferHeight);
 
@@ -137,7 +137,7 @@ void MouseTracker::Update(int bufferWidth, int bufferHeight,
 
     if (LibRetro::settings.analog_function != LibRetro::CStickFunction::CStick) {
         // Check right analog input
-        state |= LibRetro::CheckInput(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R3);
+        state |= LibRetro::GuestInput(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R3);
 
         // TODO: Provide config option for ratios here
         auto widthSpeed = (layout.bottom_screen.GetWidth() / 20.0);
@@ -145,11 +145,11 @@ void MouseTracker::Update(int bufferWidth, int bufferHeight,
 
         // Use controller movement
         float controllerX =
-            ((float)LibRetro::CheckInput(0, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_RIGHT,
+            ((float)LibRetro::GuestInput(0, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_RIGHT,
                                          RETRO_DEVICE_ID_ANALOG_X) /
              INT16_MAX);
         float controllerY =
-            ((float)LibRetro::CheckInput(0, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_RIGHT,
+            ((float)LibRetro::GuestInput(0, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_RIGHT,
                                          RETRO_DEVICE_ID_ANALOG_Y) /
              INT16_MAX);
 

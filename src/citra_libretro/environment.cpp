@@ -3,6 +3,7 @@
 // Refer to the LICENSE.txt file included.
 
 #include <cstring>
+#include <mutex>
 
 #include "audio_core/audio_types.h"
 #include "audio_core/libretro_sink.h"
@@ -52,6 +53,84 @@ bool SetHWSharedContext() {
 
 void PollInput() {
     return input_poll_cb();
+}
+
+namespace {
+
+struct InputKey {
+    unsigned port;
+    unsigned device;
+    unsigned index;
+    unsigned id;
+};
+
+/// What the input of the core reads: the joypads, their analog sticks, the mouse and the pointer.
+const std::vector<InputKey>& SnapshotKeys() {
+    static const std::vector<InputKey> keys = [] {
+        std::vector<InputKey> list;
+        for (unsigned port = 0; port < 4; ++port) {
+            for (unsigned id = 0; id < 16; ++id) {
+                list.push_back({port, RETRO_DEVICE_JOYPAD, 0, id});
+            }
+            for (unsigned index = 0; index < 2; ++index) {
+                for (unsigned id = 0; id < 2; ++id) {
+                    list.push_back({port, RETRO_DEVICE_ANALOG, index, id});
+                }
+            }
+        }
+        list.push_back({0, RETRO_DEVICE_MOUSE, 0, RETRO_DEVICE_ID_MOUSE_LEFT});
+        list.push_back({0, RETRO_DEVICE_POINTER, 0, RETRO_DEVICE_ID_POINTER_PRESSED});
+        list.push_back({0, RETRO_DEVICE_POINTER, 0, RETRO_DEVICE_ID_POINTER_X});
+        list.push_back({0, RETRO_DEVICE_POINTER, 0, RETRO_DEVICE_ID_POINTER_Y});
+        return list;
+    }();
+    return keys;
+}
+
+std::vector<int16_t> input_snapshot;
+
+std::mutex audio_mutex;
+bool audio_buffered = false;
+std::vector<int16_t> audio_buffer;
+
+} // Anonymous namespace
+
+int16_t GuestInput(unsigned port, unsigned device, unsigned index, unsigned id) {
+    if (input_snapshot.empty()) {
+        return CheckInput(port, device, index, id);
+    }
+    const auto& keys = SnapshotKeys();
+    for (std::size_t i = 0; i < keys.size(); ++i) {
+        const InputKey& key = keys[i];
+        if (key.port == port && key.device == device && key.index == index && key.id == id) {
+            return input_snapshot[i];
+        }
+    }
+    return 0;
+}
+
+void SnapshotInput() {
+    const auto& keys = SnapshotKeys();
+    input_snapshot.resize(keys.size());
+    for (std::size_t i = 0; i < keys.size(); ++i) {
+        input_snapshot[i] = CheckInput(keys[i].port, keys[i].device, keys[i].index, keys[i].id);
+    }
+}
+
+void SetAudioBuffered(bool buffered) {
+    std::scoped_lock lock{audio_mutex};
+    audio_buffered = buffered;
+}
+
+void FlushAudio() {
+    std::vector<int16_t> samples;
+    {
+        std::scoped_lock lock{audio_mutex};
+        samples.swap(audio_buffer);
+    }
+    if (!samples.empty()) {
+        audio_batch_cb(samples.data(), samples.size() / 2);
+    }
 }
 
 bool GetSensorInterface(struct retro_sensor_interface* sensor_interface) {
@@ -273,6 +352,13 @@ void retro_get_system_info(struct retro_system_info* info) {
 }
 
 void LibRetro::SubmitAudio(const int16_t* data, size_t frames) {
+    {
+        std::scoped_lock lock{audio_mutex};
+        if (audio_buffered) {
+            audio_buffer.insert(audio_buffer.end(), data, data + frames * 2);
+            return;
+        }
+    }
     audio_batch_cb(data, frames);
 }
 
