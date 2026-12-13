@@ -2,10 +2,12 @@
 // Licensed under GPLv3 or any later version
 // Refer to the LICENSE.txt file included.
 
+#include <array>
 #include <cstring>
 #include <optional>
 #include <span>
 #include <stdexcept>
+#include <streambuf>
 #include <utility>
 #include <boost/serialization/array.hpp>
 #include "audio_core/dsp_interface.h"
@@ -1178,13 +1180,22 @@ void System::DebugUnscheduleAllThreadsFromFrontend(bool unschedule) {
     }
 }
 
+bool System::HasThorDspField() const {
+    // The timing comes next, whose first bytes are its tracking (0) and its version (1). In a Thor
+    // state of version 2, the DSP byte is in front of them.
+    if (!loading_stream) {
+        return false;
+    }
+    std::array<char, 6> bytes{};
+    const auto position = loading_stream->pubseekoff(0, std::ios_base::cur, std::ios_base::in);
+    const auto read = loading_stream->sgetn(bytes.data(), bytes.size());
+    loading_stream->pubseekpos(position, std::ios_base::in);
+    return read == static_cast<std::streamsize>(bytes.size()) && (bytes[0] == 0 || bytes[0] == 1) &&
+           bytes[1] == 0 && bytes[2] == 1 && bytes[3] == 0 && bytes[4] == 0 && bytes[5] == 0;
+}
+
 template <class Archive>
 void System::serialize(Archive& ar, const unsigned int file_version) {
-    // Version 2: the HLE DSP state changed with the reverb effect and the DSP accuracy work.
-    if (Archive::is_loading::value && file_version < 2) {
-        throw std::runtime_error("Save state is from an older, incompatible version");
-    }
-
     if (!Archive::is_loading::value) {
         save_state_status = SaveStateStatus::SAVING;
     }
@@ -1206,9 +1217,15 @@ void System::serialize(Archive& ar, const unsigned int file_version) {
     // loaded.
     bool dsp_lle = dynamic_cast<AudioCore::DspLle*>(dsp_core.get()) != nullptr;
     bool lle_to_hand_over = false;
-    // Version 3: whether the DSP was LLE.
+    // Version 2 changed the HLE DSP state, with the reverb effect and the DSP accuracy work. The
+    // state of older versions is converted. Version 3: whether the DSP was LLE. Thor builds of
+    // version 2 have it too, with the HLE DSP state of version 1.
+    bool legacy_state = Archive::is_loading::value && file_version < 2;
     if (file_version >= 3) {
         ar & dsp_lle;
+    } else if (Archive::is_loading::value && file_version == 2 && HasThorDspField()) {
+        ar & dsp_lle;
+        legacy_state = true;
     } else {
         dsp_lle = false;
     }
@@ -1244,11 +1261,17 @@ void System::serialize(Archive& ar, const unsigned int file_version) {
     // serialization.
     std::unique_ptr<AudioCore::DspHle> hle_to_hand_over;
     if (auto dsp_hle = dynamic_cast<AudioCore::DspHle*>(dsp_core.get())) {
+        if (legacy_state) {
+            dsp_hle->LoadNextStateAsLegacy();
+        }
         ar&* dsp_hle;
     } else if (dsp_lle) {
         ar&* static_cast<AudioCore::DspLle*>(dsp_core.get());
     } else {
         hle_to_hand_over = std::make_unique<AudioCore::DspHle>(*this, *memory, *timing);
+        if (legacy_state) {
+            hle_to_hand_over->LoadNextStateAsLegacy();
+        }
         ar&* hle_to_hand_over;
     }
 
@@ -1268,6 +1291,12 @@ void System::serialize(Archive& ar, const unsigned int file_version) {
             HandOverDspToHle();
         }
         cheat_engine.Connect(cheats_pid);
+
+        // The shared page of the older states does not have whether headphones are plugged.
+        if (legacy_state) {
+            kernel->GetSharedPageHandler().SetHeadphonesConnected(
+                Settings::values.simulate_headphones_plugged.GetValue());
+        }
 
         if (Settings::values.custom_textures) {
             custom_tex_manager->FindCustomTextures();

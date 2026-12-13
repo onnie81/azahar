@@ -20,6 +20,10 @@ class MemorySystem;
 
 namespace AudioCore::HLE {
 
+namespace Legacy {
+struct Source;
+}
+
 /**
  * This module performs:
  * - Buffer management
@@ -45,6 +49,16 @@ public:
 
     /// Sets the memory system to read data from
     void SetMemory(Memory::MemorySystem& memory);
+
+    /// Takes the state of the source from a version 1 save state.
+    void LoadLegacyState(const Legacy::Source& legacy);
+    /**
+     * Completes the state taken from a version 1 save state with the configuration the
+     * application wrote, which the newer region has first: the slots of the queued buffers, and
+     * the settings the old state did not have.
+     */
+    void FinishLegacyLoad(const SourceConfiguration::Configuration& newer,
+                          const SourceConfiguration::Configuration& older);
 
     /**
      * This is called once every audio frame. This performs per-source processing every frame.
