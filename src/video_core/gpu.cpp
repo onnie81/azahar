@@ -230,6 +230,7 @@ void GPU::Impl::Run(GpuWork& work) {
                     audit->Begin(PresentFootprint(pica.regs), {});
                 }
                 renderer->SwapBuffers();
+                host_presents++;
                 if (audit) {
                     audit->End("present");
                 }
@@ -266,6 +267,10 @@ void GPU::WakeHost() {
 
 u64 GPU::Presents() const {
     return impl->presents;
+}
+
+u64 GPU::HostPresents() const {
+    return impl->host_presents;
 }
 
 bool GPU::DiskResourcesLoadCrashed(u64 program_id) {

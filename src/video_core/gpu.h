@@ -118,6 +118,9 @@ public:
     /// The number of frames the guest has presented.
     [[nodiscard]] u64 Presents() const;
 
+    /// The presents the host has run.
+    u64 HostPresents() const;
+
     /// Whether loading the disk resources of the program crashed before, as the rasterizer says.
     bool DiskResourcesLoadCrashed(u64 program_id);
 
