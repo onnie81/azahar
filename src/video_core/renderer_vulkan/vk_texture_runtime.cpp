@@ -316,6 +316,7 @@ TextureRuntime::TextureRuntime(const Instance& instance, Scheduler& scheduler,
                     UPLOAD_BUFFER_SIZE, BufferType::Upload},
       download_buffer{instance, scheduler,
                       vk::BufferUsageFlagBits::eTransferDst |
+                          vk::BufferUsageFlagBits::eTransferSrc |
                           vk::BufferUsageFlagBits::eStorageBuffer,
                       DOWNLOAD_BUFFER_SIZE, BufferType::Download},
       num_swapchain_images{num_swapchain_images_} {}
@@ -529,6 +530,35 @@ bool TextureRuntime::Reinterpret(Surface& source, Surface& dest,
                 VideoCore::PixelFormatAsString(src_format), vk::to_string(source.traits.native),
                 VideoCore::PixelFormatAsString(dst_format), vk::to_string(dest.traits.native));
     return false;
+}
+
+bool TextureRuntime::CanCopyGuestWords(const Surface& source, const Surface& dest, PAddr start,
+                                       PAddr end) const {
+    const auto in_level0 = [&](const Surface& surface) {
+        return start >= surface.addr && end <= surface.addr + surface.width * surface.height * 4 &&
+               surface.is_tiled && surface.width == surface.stride && surface.res_scale == 1 &&
+               surface.sample_count == 1;
+    };
+    if (source.pixel_format != PixelFormat::RGBA8 || dest.pixel_format != PixelFormat::D24S8 ||
+        dest.traits.native != vk::Format::eD24UnormS8Uint || start % 4 != 0 || end % 4 != 0 ||
+        start >= end || !in_level0(source) || !in_level0(dest)) {
+        return false;
+    }
+    return true;
+}
+
+void TextureRuntime::CopyGuestWords(Surface& source, Surface& dest, PAddr start, PAddr end) {
+    const u32 tile_row = dest.width * 8 * 4;
+    const u32 first_tile_row = (start - dest.addr) / tile_row;
+    const u32 end_tile_row = (end - dest.addr + tile_row - 1) / tile_row;
+    const u32 rows = (end_tile_row - first_tile_row) * 8;
+    const u32 texels = dest.width * rows;
+    const u32 size = texels * 4 + Common::AlignUp(texels, 4u);
+    const auto staging = FindStaging(size, false);
+    blit_helper.GuestWordsToDepthStencil(source, dest, download_buffer.Handle(),
+                                         static_cast<u32>(staging.offset),
+                                         {start, end, dest.height - end_tile_row * 8, rows});
+    download_buffer.Commit(size);
 }
 
 bool TextureRuntime::ClearTexture(Surface& surface, const VideoCore::TextureClear& clear) {
