@@ -45,8 +45,8 @@ void FrontEnd::ListWalk::Clear() {
     draws = 0;
 }
 
-FrontEnd::FrontEnd(Memory::MemorySystem& memory_, RegsInternal& regs_)
-    : memory{memory_}, regs{regs_} {}
+FrontEnd::FrontEnd(Memory::MemorySystem& memory_, RegsInternal& regs_, GuestReadHook guest_read_)
+    : memory{memory_}, regs{regs_}, guest_read{std::move(guest_read_)} {}
 
 void FrontEnd::Reset(const DelayGenerator& delay_) {
     delay = delay_;
@@ -134,6 +134,7 @@ void FrontEnd::WalkList(PAddr addr, u32 size, ListWalk& walk_) {
     walk = &walk_;
     auto& segment = walk->segments.emplace_back(Segment{addr, {}});
     segment.words.resize(size / sizeof(u32));
+    guest_read(addr, size);
     if (const u8* head = memory.GetPhysicalPointer(addr)) {
         std::memcpy(segment.words.data(), head, segment.words.size() * sizeof(u32));
     }
@@ -196,6 +197,7 @@ void FrontEnd::Jump(u32 index) {
     const u32 size = regs.pipeline.command_buffer.GetSize(index);
     auto& segment = walk->segments.emplace_back(Segment{addr, {}});
     segment.words.resize(size / sizeof(u32));
+    guest_read(addr, size);
     if (const u8* head = memory.GetPhysicalPointer(addr)) {
         std::memcpy(segment.words.data(), head, segment.words.size() * sizeof(u32));
     } else {
@@ -312,6 +314,7 @@ void FrontEnd::AddVertexArrays(bool is_indexed) {
         if (indices == nullptr) {
             return;
         }
+        guest_read(address, count * (index_info.format != 0 ? 2 : 1));
         if (index_info.format != 0) {
             const auto [min, max] = Common::FindMinMax(
                 std::span{reinterpret_cast<const u16*>(indices), static_cast<std::size_t>(count)});
