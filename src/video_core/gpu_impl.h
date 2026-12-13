@@ -18,6 +18,7 @@
 #include "video_core/gpu_access_audit.h"
 #include "video_core/gpu_debugger.h"
 #include "video_core/gpu_queue.h"
+#include "video_core/page_copies.h"
 #include "video_core/page_tracker.h"
 #include "video_core/pica/front_end.h"
 #include "video_core/pica/pica_core.h"
@@ -52,6 +53,7 @@ struct GPU::Impl {
     std::unique_ptr<GpuAccessAudit> audit;
     u64 presents = 0;
     u64 stream_bytes = 0;
+    PageCopies page_copies;
     u64 walk_us = 0;
     std::atomic<u64> host_presents = 0;
     u64 frames_ahead = 1;          ///< Threaded mode: presents the guest may queue past the host's.
