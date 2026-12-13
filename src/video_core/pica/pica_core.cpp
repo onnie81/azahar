@@ -87,19 +87,18 @@ void PicaCore::BindRasterizer(VideoCore::RasterizerInterface* rasterizer) {
     this->rasterizer = rasterizer;
 }
 
-void PicaCore::SetInterruptHandler(Service::GSP::InterruptHandler& signal_interrupt) {
-    this->signal_interrupt = signal_interrupt;
-}
-
-void PicaCore::ProcessCmdList(PAddr list, u32 size, bool ignore_list) {
-    if (ignore_list) {
-        signal_interrupt(Service::GSP::InterruptId::P3D, delay_generator.CalculateAndResetDelay());
+void PicaCore::ProcessCmdList(std::span<const ListSegment> segments_, bool skip) {
+    if (skip || segments_.empty()) {
+        delay_generator.CalculateAndResetDelay();
         return;
     }
-
-    const u8* head = memory.GetPhysicalPointer(list);
-    cmd_list.Reset(list, head, size);
+    segments = segments_;
+    next_segment = 1;
+    const auto& first = segments.front();
+    cmd_list.Reset(first.addr, reinterpret_cast<const u8*>(first.words.data()),
+                   static_cast<u32>(first.words.size() * sizeof(u32)));
     CommandWalker<PicaCore>::Walk(*this);
+    segments = {};
 }
 
 void PicaCore::OnRegWritten(u32 id, u32 mask) {
@@ -321,8 +320,8 @@ void PicaCore::HandleSpecialReg(u32 id, u32 value, bool& stop_requested) {
         // TODO(PabloMK7): This logic is not fully accurate, but close enough:
         // https://problemkaputt.de/gbatek-3ds-gpu-internal-registers-finalize-interrupt-registers.htm
         if (AnyByteMatch(regs.internal.reg_array[id], regs.internal.irq_compare)) [[likely]] {
-            signal_interrupt(Service::GSP::InterruptId::P3D,
-                             delay_generator.CalculateAndResetDelay());
+            // The front end raised the interrupt, with the same delay.
+            delay_generator.CalculateAndResetDelay();
             if (regs.internal.irq_autostop) [[likely]] {
                 stop_requested = true;
             }
@@ -354,11 +353,13 @@ void PicaCore::HandleSpecialReg(u32 id, u32 value, bool& stop_requested) {
 
     case PICA_REG_INDEX(pipeline.command_buffer.trigger[0]):
     case PICA_REG_INDEX(pipeline.command_buffer.trigger[1]): {
-        const u32 index = static_cast<u32>(id - PICA_REG_INDEX(pipeline.command_buffer.trigger[0]));
-        const PAddr addr = regs.internal.pipeline.command_buffer.GetPhysicalAddress(index);
-        const u32 size = regs.internal.pipeline.command_buffer.GetSize(index);
-        const u8* head = memory.GetPhysicalPointer(addr);
-        cmd_list.Reset(addr, head, size);
+        if (next_segment < segments.size()) {
+            const auto& segment = segments[next_segment++];
+            cmd_list.Reset(segment.addr, reinterpret_cast<const u8*>(segment.words.data()),
+                           static_cast<u32>(segment.words.size() * sizeof(u32)));
+        } else {
+            cmd_list.Reset(cmd_list.addr, nullptr, 0);
+        }
         break;
     }
 
@@ -798,82 +799,6 @@ void PicaCore::LoadVertices(bool is_indexed) {
         // Send to geometry pipeline
         geometry_pipeline.SubmitVertex(vs_output);
     }
-}
-
-PicaCore::RenderPropertiesGuess PicaCore::GuessCmdRenderProperties(PAddr list, u32 size) {
-    constexpr size_t max_iterations = 0x100;
-
-    RenderPropertiesGuess find_info{};
-
-    find_info.vp_height = regs.internal.rasterizer.viewport_size_y.Value();
-    find_info.paddr = regs.internal.framebuffer.framebuffer.color_buffer_address.Value() * 8;
-
-    // Initialize command list tracking.
-    const u8* head = memory.GetPhysicalPointer(list);
-    if (head == nullptr) {
-        return find_info;
-    }
-    cmd_list.Reset(list, head, size);
-
-    auto process_write = [this, &find_info](u32 cmd_id, u32 value) {
-        switch (cmd_id) {
-        case PICA_REG_INDEX(rasterizer.viewport_size_y):
-            find_info.vp_height = value;
-            find_info.vp_heigh_found = true;
-            break;
-        case PICA_REG_INDEX(framebuffer.framebuffer.color_buffer_address):
-            find_info.paddr = value * 8;
-            find_info.paddr_found = true;
-            break;
-        case PICA_REG_INDEX(pipeline.trigger_draw):
-        case PICA_REG_INDEX(pipeline.trigger_draw_indexed):
-            find_info.has_draw = true;
-            break;
-        [[unlikely]] case PICA_REG_INDEX(pipeline.command_buffer.trigger[0]):
-        [[unlikely]] case PICA_REG_INDEX(pipeline.command_buffer.trigger[1]): {
-            const u32 index =
-                static_cast<u32>(cmd_id - PICA_REG_INDEX(pipeline.command_buffer.trigger[0]));
-            const PAddr addr = regs.internal.pipeline.command_buffer.GetPhysicalAddress(index);
-            const u32 size = regs.internal.pipeline.command_buffer.GetSize(index);
-            const u8* head = memory.GetPhysicalPointer(addr);
-            if (head != nullptr) {
-                cmd_list.Reset(addr, head, size);
-            }
-            break;
-        }
-        default:
-            break;
-        }
-        return find_info.vp_heigh_found && find_info.paddr_found && find_info.has_draw;
-    };
-
-    size_t iterations = 0;
-    while (cmd_list.current_index < cmd_list.length && iterations < max_iterations) {
-        // Align read pointer to 8 bytes
-        if (cmd_list.current_index % 2 != 0) {
-            cmd_list.current_index++;
-        }
-
-        // Read the header and the value to write.
-        const u32 value = cmd_list.head[cmd_list.current_index++];
-        const CommandHeader header{cmd_list.head[cmd_list.current_index++]};
-
-        // Write to the requested PICA register.
-        if (process_write(header.cmd_id, value))
-            break;
-
-        // Write any extra paramters as well.
-        for (u32 i = 0; i < header.extra_data_length; ++i) {
-            const u32 cmd = header.cmd_id + (header.group_commands ? i + 1 : 0);
-            const u32 extra_value = cmd_list.head[cmd_list.current_index++];
-            if (process_write(cmd, extra_value))
-                break;
-        }
-
-        iterations++;
-    }
-
-    return find_info;
 }
 
 template <class Archive>
