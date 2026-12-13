@@ -539,8 +539,15 @@ struct GuestRows {
     u32 rows;
 };
 
-// The host rows of a tiled 32-bit surface that hold the guest words [start, end).
+// The host rows of a 32-bit surface that hold the guest words [start, end). A tiled surface's
+// rows are stored bottom up, a linear one's top down.
 GuestRows RowsOf(const Surface& surface, PAddr start, PAddr end) {
+    if (!surface.is_tiled) {
+        const u32 row = surface.width * 4;
+        const u32 first_row = (start - surface.addr) / row;
+        const u32 end_row = (end - surface.addr + row - 1) / row;
+        return {first_row, end_row - first_row};
+    }
     const u32 tile_row = surface.width * 8 * 4;
     const u32 first_tile_row = (start - surface.addr) / tile_row;
     const u32 end_tile_row = (end - surface.addr + tile_row - 1) / tile_row;
@@ -556,7 +563,7 @@ bool TextureRuntime::CanCopyGuestWords(const Surface& source, const Surface& des
                             (surface.pixel_format == PixelFormat::D24S8 &&
                              surface.traits.native == vk::Format::eD24UnormS8Uint);
         return format && start >= surface.addr &&
-               end <= surface.addr + surface.width * surface.height * 4 && surface.is_tiled &&
+               end <= surface.addr + surface.width * surface.height * 4 &&
                surface.width == surface.stride && surface.res_scale == 1 &&
                surface.sample_count == 1;
     };

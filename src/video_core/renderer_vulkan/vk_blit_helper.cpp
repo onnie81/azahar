@@ -1229,14 +1229,14 @@ void BlitHelper::GuestWords(Surface& source, Surface& dest, vk::Buffer buffer, u
         .src_first_row = copy.src_first_row,
         .src_base = word(src_rows.offset),
         .src_stencil_base = word(src_rows.offset + src_rows.texels * 4),
-        .src_format = src_depth ? 1u : 0u,
+        .src_format = (src_depth ? 1u : 0u) | (source.is_tiled ? 0u : 2u),
         .dst_addr = dest.addr,
         .dst_width = dest.width,
         .dst_height = dest.height,
         .dst_first_row = copy.dst_first_row,
         .dst_base = word(dst_rows.offset),
         .dst_stencil_base = word(dst_rows.offset + dst_rows.texels * 4),
-        .dst_format = dst_depth ? 1u : 0u,
+        .dst_format = (dst_depth ? 1u : 0u) | (dest.is_tiled ? 0u : 2u),
     };
 
     const auto descriptor_set = compute_buffer_provider.Commit();
