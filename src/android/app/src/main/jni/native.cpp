@@ -355,8 +355,17 @@ static Core::System::ResultStatus RunThreaded(Core::System& system) {
     std::thread guest([&] {
         system.RegisterCoreLoopThreadId();
         bool ran = true;
-        while (!stop_run) {
-            // A save state waiting for async operations lets the guest run between tries.
+        while (!stop_run && !restart_requested) {
+            // A save state waiting for async operations lets the guest run between tries; while
+            // paused, the request runs the guest itself.
+            if ((ran || pause_emulation) && IsStateRequested()) {
+                ran = false;
+                hand_over([&] {
+                    RunStateRequest(system);
+                    return Core::System::ResultStatus::Success;
+                });
+                continue;
+            }
             if (ran && system.HasDeferredSignals()) {
                 ran = false;
                 hand_over([&] { return system.RunDeferredSignals(); });
@@ -366,7 +375,10 @@ static Core::System::ResultStatus RunThreaded(Core::System& system) {
                 system.DSP().SetOutputPaused(true);
                 {
                     std::unique_lock pause_lock{paused_mutex};
-                    running_cv.wait(pause_lock, [] { return !pause_emulation || stop_run; });
+                    running_cv.wait(pause_lock, [] {
+                        return !pause_emulation || stop_run || restart_requested ||
+                               IsStateRequested();
+                    });
                 }
                 system.DSP().SetOutputPaused(false);
                 continue;
@@ -594,7 +606,18 @@ static Core::System::ResultStatus RunCitra(const std::string& filepath) {
     }
 
     if (system.GPU().Mode() == VideoCore::GpuMode::Threaded) {
-        return RunThreaded(system);
+        for (;;) {
+            const auto result = RunThreaded(system);
+            if (stop_run || !restart_requested.exchange(false)) {
+                return result;
+            }
+            system.Reset();
+            LoadDiskCacheProgress(VideoCore::LoadCallbackStage::Prepare, 0, 0, "");
+            system.GPU().ApplyPerProgramSettings(program_id);
+            system.GPU().Renderer().Rasterizer()->LoadDefaultDiskResources(stop_run,
+                                                                           &LoadDiskCacheProgress);
+            LoadDiskCacheProgress(VideoCore::LoadCallbackStage::Complete, 0, 0, "");
+        }
     }
 
     system.RegisterCoreLoopThreadId();
