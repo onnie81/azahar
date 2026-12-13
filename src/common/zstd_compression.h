@@ -8,7 +8,9 @@
 
 #pragma once
 
+#include <memory>
 #include <span>
+#include <streambuf>
 #include <unordered_map>
 #include <vector>
 
@@ -56,6 +58,38 @@ namespace Common::Compression {
  * @return the decompressed data.
  */
 [[nodiscard]] std::vector<u8> DecompressDataZSTD(std::span<const u8> compressed);
+
+/**
+ * Reads ZSTD compressed data as it decompresses it, a block at a time, so the decompressed data is
+ * never in memory whole. Seeking is possible within the current block and the bytes kept before
+ * it.
+ */
+class ZstdInputStreambuf final : public std::streambuf {
+public:
+    explicit ZstdInputStreambuf(std::span<const u8> compressed);
+    ~ZstdInputStreambuf() override;
+
+    ZstdInputStreambuf(const ZstdInputStreambuf&) = delete;
+    ZstdInputStreambuf& operator=(const ZstdInputStreambuf&) = delete;
+
+protected:
+    int_type underflow() override;
+    pos_type seekoff(off_type offset, std::ios_base::seekdir direction,
+                     std::ios_base::openmode which) override;
+    pos_type seekpos(pos_type position, std::ios_base::openmode which) override;
+
+private:
+    static constexpr std::size_t block_size = 1 << 20;
+    static constexpr std::size_t kept_size = 64;
+
+    struct Stream;
+    std::unique_ptr<Stream> stream;
+    std::span<const u8> input;
+    std::size_t input_position = 0;
+    std::vector<char> buffer;
+    /// The position in the decompressed data of the start of buffer.
+    std::size_t buffer_position = 0;
+};
 
 } // namespace Common::Compression
 
