@@ -4,6 +4,8 @@
 
 #pragma once
 
+#include <atomic>
+
 #include "common/archives.h"
 #include "common/microprofile.h"
 #include "core/core.h"
@@ -49,6 +51,7 @@ struct GPU::Impl {
     std::unique_ptr<GpuAccessAudit> audit;
     u64 presents = 0;
     u64 stream_bytes = 0;
+    std::atomic<u64> host_presents = 0;
 
     explicit Impl(Core::System& system, Frontend::EmuWindow& emu_window,
                   Frontend::EmuWindow* secondary_window, GpuMode mode)
