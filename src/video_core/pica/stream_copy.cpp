@@ -3,6 +3,7 @@
 // Refer to the LICENSE.txt file included.
 
 #include <algorithm>
+#include <mutex>
 #include "core/memory.h"
 #include "video_core/pica/stream_copy.h"
 
@@ -12,7 +13,47 @@ namespace {
 
 thread_local const StreamCopy* current_copy = nullptr;
 
+// Buffers of finished copies, kept so that a new copy writes to memory already mapped.
+class BufferPool {
+public:
+    std::vector<u8> Take() {
+        std::scoped_lock lock{mutex};
+        if (buffers.empty()) {
+            return {};
+        }
+        std::vector<u8> buffer = std::move(buffers.back());
+        buffers.pop_back();
+        kept_bytes -= buffer.capacity();
+        return buffer;
+    }
+
+    void Give(std::vector<u8>&& buffer) {
+        constexpr std::size_t MaxKeptBytes = 64 << 20;
+        if (buffer.capacity() == 0) {
+            return;
+        }
+        buffer.clear();
+        std::scoped_lock lock{mutex};
+        if (kept_bytes + buffer.capacity() > MaxKeptBytes) {
+            return;
+        }
+        kept_bytes += buffer.capacity();
+        buffers.push_back(std::move(buffer));
+    }
+
+private:
+    std::mutex mutex;
+    std::vector<std::vector<u8>> buffers;
+    std::size_t kept_bytes = 0;
+};
+
+BufferPool pool;
+
 } // Anonymous namespace
+
+StreamCopy::~StreamCopy() {
+    pool.Give(std::move(bytes));
+}
 
 void StreamCopy::Copy(Memory::MemorySystem& memory, const std::vector<MemoryRange>& input) {
     std::vector<MemoryRange> merged(input.begin(), input.end());
@@ -35,6 +76,14 @@ void StreamCopy::Copy(Memory::MemorySystem& memory, const std::vector<MemoryRang
 
     ranges.clear();
     bytes.clear();
+    if (bytes.capacity() == 0) {
+        bytes = pool.Take();
+    }
+    std::size_t total = 0;
+    for (const auto& range : merged) {
+        total += range.size;
+    }
+    bytes.reserve(total);
     for (const auto& range : merged) {
         const u8* head = memory.GetPhysicalPointer(range.addr);
         if (range.size == 0 || head == nullptr ||
