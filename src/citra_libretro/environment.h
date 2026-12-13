@@ -34,6 +34,9 @@ int16_t GuestInput(unsigned port, unsigned device, unsigned index, unsigned id);
 /// Threaded mode, on the host: takes the input of the next guest frame.
 void SnapshotInput();
 
+/// Threaded mode, on the guest: the frame it starts reads the input the host took last.
+void BeginGuestFrame();
+
 /// Threaded mode: audio is kept until the host flushes it, the frontend's callbacks being for the
 /// host thread alone.
 void SetAudioBuffered(bool buffered);
