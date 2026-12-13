@@ -29,6 +29,9 @@ namespace Pica {
 class DebugContext;
 class ShaderEngine;
 
+template <typename Handler>
+class CommandWalker;
+
 class DelayGenerator {
 private:
     // A GPU is a very complex system, the timings resulting from
@@ -120,20 +123,16 @@ public:
 
     void ProcessCmdList(PAddr list, u32 size, bool ignore_list);
 
+    const DelayGenerator& PendingDelay() const {
+        return delay_generator;
+    }
+
 private:
     void InitializeRegs();
 
     void HandleSpecialRegBatch(u32 id, const u32* values, u32 count);
 
     void HandleSpecialReg(u32 id, u32 value, bool& stop_requested);
-
-    void WriteInternalRegBatch(u32 id, const u32* values, u32 count, u32 mask,
-                               bool& stop_requested);
-
-    void WriteInternalRegSequential(u32 id, const u32* __restrict values, u32 count, u32 mask,
-                                    bool& stop_requested);
-
-    void WriteInternalReg(u32 id, u32 value, u32 mask, bool& stop_requested);
 
     void SubmitImmediate(u32 data);
 
@@ -412,6 +411,30 @@ private:
     GeometryPipeline geometry_pipeline;
     PrimitiveAssembler primitive_assembler;
     CommandList cmd_list;
+
+    // The command walker's handler interface
+    friend class CommandWalker<PicaCore>;
+    CommandList& List() {
+        return cmd_list;
+    }
+    RegsInternal& RegFile() {
+        return regs.internal;
+    }
+    DelayGenerator& Delay() {
+        return delay_generator;
+    }
+    void MarkDirty(u32 id) {
+        dirty_regs.Set(id);
+    }
+    void MarkDirtyRange(u32 id, u32 count) {
+        dirty_regs.SetRange(id, count);
+    }
+    bool Debugging() const {
+        return debug_context != nullptr;
+    }
+    void OnRegWritten(u32 id, u32 mask);
+    void OnRegProcessed(u32 id);
+
     std::unique_ptr<ShaderEngine> shader_engine;
 };
 

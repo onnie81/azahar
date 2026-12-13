@@ -11,6 +11,8 @@ add_library(video_core STATIC EXCLUDE_FROM_ALL
     debug_utils/debug_utils.h
     gpu.cpp
     gpu.h
+    gpu_access_audit.cpp
+    gpu_access_audit.h
     gpu_debugger.h
     gpu_impl.h
     pica_types.h
@@ -20,7 +22,10 @@ add_library(video_core STATIC EXCLUDE_FROM_ALL
     rasterizer_interface.h
     renderer_base.cpp
     renderer_base.h
+    pica/command_walker.h
     pica/dirty_regs.h
+    pica/front_end.cpp
+    pica/front_end.h
     pica/geometry_pipeline.cpp
     pica/geometry_pipeline.h
     pica/pica_core.cpp
