@@ -3,6 +3,7 @@
 // Refer to the LICENSE.txt file included.
 
 #include <algorithm>
+#include <chrono>
 #include <cstdlib>
 #include <string_view>
 #include <type_traits>
@@ -690,6 +691,7 @@ void GPU::SubmitCmdList(u32 index) {
     }
 
     MICROPROFILE_SCOPE(GPU_CmdlistProcessing);
+    const auto walk_start = std::chrono::steady_clock::now();
 
     const PAddr addr = config.GetPhysicalAddress(index);
     const u32 size = config.GetSize(index);
@@ -728,6 +730,9 @@ void GPU::SubmitCmdList(u32 index) {
         work.streams.Copy(impl->memory, walk.footprint.streams);
         impl->stream_bytes += work.streams.Size();
     }
+    impl->walk_us += std::chrono::duration_cast<std::chrono::microseconds>(
+                         std::chrono::steady_clock::now() - walk_start)
+                         .count();
     impl->tracker.Queued(walk.footprint, impl->queue.Push(std::move(work)));
     config.trigger[index] = 0;
 }
@@ -817,12 +822,13 @@ void GPU::VBlankCallback(std::uintptr_t user_data, s64 cycles_late) {
         LOG_INFO(HW_GPU,
                  "GPU stats, 60 frames: guest waits {} ({} us), host busy {} us idle {} us, {} "
                  "items, tracker flushes {} invalidates {} waits {} traps {} pages {} reads {} "
-                 "writes {} streams copied {} KiB",
+                 "writes {} streams copied {} KiB, guest list walks {} us",
                  queue.guest_waits, queue.guest_wait_us, queue.host_busy_us, queue.host_idle_us,
                  queue.items, tracker.flushes, tracker.invalidates, tracker.waits, tracker.traps,
                  tracker.trapped_pages, tracker.guest_reads, tracker.guest_writes,
-                 impl->stream_bytes >> 10);
+                 impl->stream_bytes >> 10, impl->walk_us);
         impl->stream_bytes = 0;
+        impl->walk_us = 0;
         LOG_INFO(HW_GPU, "GPU host us: list {} fill {} transfer {} present {} flush {} invalidate {} call {}",
                  queue.kind_us[0], queue.kind_us[1], queue.kind_us[2], queue.kind_us[3],
                  queue.kind_us[4], queue.kind_us[5], queue.kind_us[6]);
