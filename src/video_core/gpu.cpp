@@ -907,13 +907,13 @@ void GPU::VBlankCallback(std::uintptr_t user_data, s64 cycles_late) {
         LOG_INFO(HW_GPU,
                  "GPU stats, 60 frames: guest waits {} ({} us), host busy {} us idle {} us, {} "
                  "items, tracker flushes {} invalidates {} waits {} traps {} pages {} reads {} "
-                 "writes {} copied pages {} streams copied {} KiB, guest list walks {} us, guest "
-                 "texture copies {}",
+                 "writes {} beside {} copied pages {} streams copied {} KiB, guest list walks {} "
+                 "us, guest texture copies {}",
                  queue.guest_waits, queue.guest_wait_us, queue.host_busy_us, queue.host_idle_us,
                  queue.items, tracker.flushes, tracker.invalidates, tracker.waits, tracker.traps,
                  tracker.trapped_pages, tracker.guest_reads, tracker.guest_writes,
-                 tracker.copied_pages,
-                 impl->stream_bytes >> 10, impl->walk_us, impl->guest_copies);
+                 tracker.writes_beside, tracker.copied_pages, impl->stream_bytes >> 10,
+                 impl->walk_us, impl->guest_copies);
         impl->guest_copies = 0;
         impl->stream_bytes = 0;
         impl->walk_us = 0;
