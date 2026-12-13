@@ -53,6 +53,7 @@ struct GPU::Impl {
     std::unique_ptr<GpuAccessAudit> audit;
     u64 presents = 0;
     u64 stream_bytes = 0;
+    u64 guest_copies = 0;
     PageCopies page_copies;
     u64 walk_us = 0;
     std::atomic<u64> host_presents = 0;
