@@ -92,8 +92,10 @@ private:
     DelayGenerator& Delay() {
         return delay;
     }
-    void MarkDirty(u32) {}
-    void MarkDirtyRange(u32, u32) {}
+    void MarkDirty(u32 id) {
+        MarkDirtyRange(id, 1);
+    }
+    void MarkDirtyRange(u32 id, u32 count);
     bool Debugging() const {
         return false;
     }
@@ -116,6 +118,9 @@ private:
     PicaCore::CommandList cmd_list{};
     ListWalk* walk = nullptr;
     u32 immediate_words = 0;
+    /// Whether the walk has the framebuffers and textures of the current registers.
+    bool framebuffers_added = false;
+    bool textures_added = false;
 };
 
 } // namespace Pica
