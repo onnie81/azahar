@@ -14,6 +14,10 @@
 
 namespace AudioCore::HLE {
 
+namespace Legacy {
+struct Mixers;
+}
+
 class Mixers final {
 public:
     Mixers() {
@@ -30,6 +34,9 @@ public:
     void SaveSleepState(DspSleepState& sleep_state) const;
     /// Resets the mixer and rebuilds it from the state the application restored for the wakeup.
     void RestoreSleepState(const DspSleepState& sleep_state);
+
+    /// Takes the state of the mixer from a version 1 save state, with the surround filters set.
+    void LoadLegacyState(const Legacy::Mixers& legacy);
 
     /// The aux returns are read from aux_samples and then replaced by the aux sends. The
     /// configuration is read from region, which the surround settings may also write to.

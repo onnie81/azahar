@@ -986,11 +986,6 @@ void System::DebugUnscheduleAllThreadsFromFrontend(bool unschedule) {
 
 template <class Archive>
 void System::serialize(Archive& ar, const unsigned int file_version) {
-    // Version 2: the HLE DSP state changed with the reverb effect and the DSP accuracy work.
-    if (Archive::is_loading::value && file_version < 2) {
-        throw std::runtime_error("Save state is from an older, incompatible version");
-    }
-
     if (Archive::is_loading::value) {
         save_state_status = SaveStateStatus::LOADING;
     } else {
@@ -1033,6 +1028,11 @@ void System::serialize(Archive& ar, const unsigned int file_version) {
     // serialization; this means that the DSP Settings need to match for loading to work.
     auto dsp_hle = dynamic_cast<AudioCore::DspHle*>(dsp_core.get());
     if (dsp_hle) {
+        // Version 2 changed the HLE DSP state, with the reverb effect and the DSP accuracy work.
+        // The state of older versions is converted.
+        if (Archive::is_loading::value && file_version < 2) {
+            dsp_hle->LoadNextStateAsLegacy();
+        }
         ar&* dsp_hle;
     } else {
         throw std::runtime_error("LLE audio not supported for save states");

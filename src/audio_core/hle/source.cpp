@@ -4,9 +4,12 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <optional>
+#include <span>
 #include "audio_core/codec.h"
 #include "audio_core/hle/common.h"
+#include "audio_core/hle/legacy_state.h"
 #include "audio_core/hle/source.h"
 #include "audio_core/interpolate.h"
 #include "common/assert.h"
@@ -805,6 +808,109 @@ SourceStatus::Status Source::GetCurrentStatus() {
     ret.last_buffer_id = state.last_buffer_id;
 
     return ret;
+}
+
+void Source::LoadLegacyState(const Legacy::Source& legacy) {
+    Reset();
+    const Legacy::SourceState& old = legacy.state;
+    current_frame = legacy.current_frame;
+
+    state.enabled = old.enabled;
+    state.sync_count = old.sync_count;
+    for (std::size_t mix = 0; mix < state.gain.size(); mix++) {
+        std::transform(old.gain[mix].begin(), old.gain[mix].end(), state.gain[mix].begin(),
+                       GainToFixed);
+    }
+    state.played_gain = state.gain;
+    state.rate_step = AudioInterp::RateToStep(old.rate_multiplier);
+    state.interpolation_mode = old.interpolation_mode;
+    state.adpcm_coeffs = old.adpcm_coeffs;
+    // The format of a looping buffer applies to its next pass, the latest one to the next buffer.
+    state.format = old.current_buffer_is_looping ? old.current_buffer_format : old.format;
+    state.mono_or_stereo =
+        old.current_buffer_is_looping ? old.current_buffer_mono_or_stereo : old.mono_or_stereo;
+
+    // The current buffer was decoded whole when it started, so the samples left of it are read.
+    state.current_buffer_physical_address = old.current_buffer_physical_address;
+    state.current_buffer_length = old.current_buffer_length;
+    state.current_buffer_is_looping = old.current_buffer_is_looping;
+    state.current_buffer_from_queue = true;
+    state.current_buffer_id = old.current_buffer_id;
+    state.current_sample_number = old.current_sample_number;
+    state.current_buffer_played = old.current_sample_number > 0;
+    state.buffer_update = old.buffer_update;
+    const std::span<AudioInterp::Sample> samples =
+        state.current_buffer.Append(old.current_buffer.size());
+    std::copy(old.current_buffer.begin(), old.current_buffer.end(), samples.begin());
+    // The ADPCM history a next buffer continues from is the last two samples of this one.
+    if (!samples.empty()) {
+        state.adpcm_state.yn1 = samples.back()[0];
+    }
+    if (samples.size() > 1) {
+        state.adpcm_state.yn2 = samples[samples.size() - 2][0];
+    }
+
+    // A looping buffer that played once was queued again for its next pass, which the current
+    // buffer now does by itself.
+    auto queue = old.input_queue;
+    std::size_t slot = 0;
+    for (; !queue.empty(); queue.pop()) {
+        const Legacy::Buffer& b = queue.top();
+        if (b.has_played) {
+            continue;
+        }
+        Buffer buffer{b.physical_address, b.length,       b.adpcm_yn, b.adpcm_dirty,
+                      b.is_looping,       b.buffer_id,    0,          false};
+        if (!b.from_queue) {
+            buffer.play_position = b.play_position;
+            buffer.has_play_position = true;
+            state.embedded_buffer = buffer;
+            state.embedded_buffer_pending = true;
+        } else if (slot < state.queue.size()) {
+            state.queue[slot] = buffer;
+            state.queue_filled |= static_cast<u8>(1 << slot);
+            slot++;
+        }
+    }
+    state.queue_mask = state.queue_filled;
+}
+
+void Source::ResolveLegacyQueue(const SourceConfiguration::Configuration& region_0,
+                                const SourceConfiguration::Configuration& region_1) {
+    const std::size_t count = static_cast<std::size_t>(std::popcount(state.queue_filled));
+    if (count == 0 || state.queue_next != 0) {
+        return;
+    }
+    const auto slot_of = [&](const Buffer& buffer) -> std::optional<std::size_t> {
+        for (const auto* config : {&region_0, &region_1}) {
+            for (std::size_t i = 0; i < state.queue.size(); i++) {
+                const auto& b = config->buffers[i];
+                if (b.buffer_id == buffer.buffer_id &&
+                    static_cast<u32>(b.physical_address) == buffer.physical_address) {
+                    return i;
+                }
+            }
+        }
+        return std::nullopt;
+    };
+    const auto first = slot_of(state.queue[0]);
+    if (!first) {
+        return;
+    }
+    std::array<Buffer, 4> queue{};
+    u8 filled = 0;
+    for (std::size_t i = 0; i < count; i++) {
+        const std::size_t slot = (*first + i) % queue.size();
+        if (slot_of(state.queue[i]) != slot) {
+            return;
+        }
+        queue[slot] = state.queue[i];
+        filled |= static_cast<u8>(1 << slot);
+    }
+    state.queue = queue;
+    state.queue_filled = filled;
+    state.queue_mask = filled;
+    state.queue_next = static_cast<u8>(*first);
 }
 
 } // namespace AudioCore::HLE

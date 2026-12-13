@@ -3,8 +3,10 @@
 // Refer to the LICENSE.txt file included.
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include "audio_core/hle/common.h"
+#include "audio_core/hle/legacy_state.h"
 #include "audio_core/hle/mixers.h"
 #include "common/logging/log.h"
 
@@ -376,6 +378,37 @@ DspStatus Mixers::GetCurrentStatus() const {
     status.unknown = 0;
     status.dropped_frames = 0;
     return status;
+}
+
+void Mixers::LoadLegacyState(const Legacy::Mixers& legacy) {
+    Reset();
+    const Legacy::MixerState& old = legacy.state;
+    current_frame = legacy.current_frame;
+
+    state.master_volume = VolumeToFixed(old.intermediate_mixer_volume[0]);
+    state.aux_return_volume = {VolumeToFixed(old.intermediate_mixer_volume[1]),
+                               VolumeToFixed(old.intermediate_mixer_volume[2])};
+    state.aux_bus_enable = old.aux_bus_enable;
+    state.output_format = old.output_format;
+
+    // The delay effect kept the configuration it was given, on all four channels.
+    const auto q7 = [](float value) { return static_cast<s16>(std::lround(value * 128.0f)); };
+    for (std::size_t i = 0; i < old.delay_effect.size(); i++) {
+        const Legacy::DelayEffect& delay = old.delay_effect[i];
+        if (!delay.enabled) {
+            continue;
+        }
+        DspConfiguration::DelayEffect config{};
+        config.enable_dirty.Assign(1);
+        config.other_dirty.Assign(1);
+        config.enable = 1;
+        config.outputs = 4;
+        config.frame_count = static_cast<u16>(delay.delay_samples / samples_per_frame);
+        config.g = q7(delay.g);
+        config.a = q7(delay.a);
+        config.b = q7(delay.b);
+        state.delay_effect[i].ParseConfig(config, i);
+    }
 }
 
 } // namespace AudioCore::HLE

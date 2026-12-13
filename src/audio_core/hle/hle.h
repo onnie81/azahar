@@ -45,6 +45,9 @@ public:
     void LoadComponent(std::span<const u8> buffer, std::span<const u8, 0x214> filters) override;
     void UnloadComponent() override;
 
+    /// Reads the next state loaded as one of save state version 1, from 2127 and earlier.
+    void LoadNextStateAsLegacy();
+
 private:
     struct Impl;
     friend struct Impl;
