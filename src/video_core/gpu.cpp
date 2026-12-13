@@ -815,6 +815,7 @@ void GPU::VBlankCallback(std::uintptr_t user_data, s64 cycles_late) {
     Work::Present present{{}, impl->regs_lcd};
     std::copy_n(impl->regs.framebuffer_config, 2, present.framebuffers.begin());
     impl->tracker.Queued(PresentFootprint(impl->regs), impl->queue.Push(std::move(present)));
+    EndGuestFrame(impl->system);
     ++impl->presents;
     static const bool trace_gpu = std::getenv("AZAHAR_GPU_TRACE") != nullptr;
     impl->tracker.trace = trace_gpu && impl->presents >= 120 && impl->presents < 122;
