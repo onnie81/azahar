@@ -171,9 +171,9 @@ private:
     void LoadVerticesSplit(const VertexLoader& loader, PAddr base_address, const u8* indices_8,
                            const u16* indices_16, bool index_u16, bool is_indexed);
 
-    static constexpr u32 SplitMinVertices = 96;
+    static constexpr u32 SplitMinVertices = 512;
     static constexpr u32 SplitBlockVertices = 4096;
-    static constexpr u32 SplitPartVertices = 48;
+    static constexpr u32 SplitPartVertices = 64;
 
 public:
     union Regs {
