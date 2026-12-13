@@ -22,15 +22,19 @@ struct MemoryRange {
     u32 size;
 };
 
-/// The guest memory a GPU operation reads and writes.
+/// The guest memory a GPU operation reads and writes. Streams are read while the work runs and
+/// never kept, like vertex and index arrays; reads may stay in the GPU's caches.
 struct Footprint {
     std::vector<MemoryRange> reads;
+    std::vector<MemoryRange> streams;
     std::vector<MemoryRange> writes;
 
     void AddRead(PAddr addr, u32 size);
+    void AddStream(PAddr addr, u32 size);
     void AddWrite(PAddr addr, u32 size);
     void Clear() {
         reads.clear();
+        streams.clear();
         writes.clear();
     }
 };
