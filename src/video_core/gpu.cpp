@@ -9,6 +9,7 @@
 #include <type_traits>
 #include "common/alignment.h"
 #include "common/archives.h"
+#include "common/scope_exit.h"
 #include "common/settings.h"
 #include "common/hacks/hack_manager.h"
 #include "common/microprofile.h"
@@ -168,6 +169,9 @@ GPU::GPU(Core::System& system, Frontend::EmuWindow& emu_window,
         "GPU::VBlankCallback",
         [this](uintptr_t user_data, s64 cycles_late) { VBlankCallback(user_data, cycles_late); });
     impl->timing.ScheduleEvent(FRAME_TICKS, impl->vblank_event);
+    if (impl->queue.Mode() != GpuMode::Off) {
+        impl->tracker.SetCopies(&impl->page_copies);
+    }
     impl->frames_ahead = Settings::values.gpu_frames_ahead.GetValue();
     if (const char* ahead = std::getenv("AZAHAR_GPU_FRAMES_AHEAD")) {
         impl->frames_ahead = std::strtoul(ahead, nullptr, 10);
@@ -184,6 +188,9 @@ GPU::GPU(Core::System& system, Frontend::EmuWindow& emu_window,
 GPU::~GPU() = default;
 
 void GPU::Impl::Run(GpuWork& work) {
+    const u64 seq = queue.Completed() + 1;
+    const PageCopiesScope copies_scope{queue.Mode() != GpuMode::Off ? &page_copies : nullptr, seq};
+    SCOPE_EXIT({ page_copies.Retire(seq + 1); });
     std::visit(
         [this](auto& item) {
             using T = std::decay_t<decltype(item)>;
@@ -835,10 +842,11 @@ void GPU::VBlankCallback(std::uintptr_t user_data, s64 cycles_late) {
         LOG_INFO(HW_GPU,
                  "GPU stats, 60 frames: guest waits {} ({} us), host busy {} us idle {} us, {} "
                  "items, tracker flushes {} invalidates {} waits {} traps {} pages {} reads {} "
-                 "writes {} streams copied {} KiB, guest list walks {} us",
+                 "writes {} copied pages {} streams copied {} KiB, guest list walks {} us",
                  queue.guest_waits, queue.guest_wait_us, queue.host_busy_us, queue.host_idle_us,
                  queue.items, tracker.flushes, tracker.invalidates, tracker.waits, tracker.traps,
                  tracker.trapped_pages, tracker.guest_reads, tracker.guest_writes,
+                 tracker.copied_pages,
                  impl->stream_bytes >> 10, impl->walk_us);
         impl->stream_bytes = 0;
         impl->walk_us = 0;
