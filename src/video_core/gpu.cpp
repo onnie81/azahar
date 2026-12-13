@@ -715,7 +715,16 @@ void GPU::SubmitCmdList(u32 index) {
     if (impl->audit) {
         work.footprint = walk.footprint;
     }
-    impl->tracker.Queued(walk.footprint, impl->queue.Push(std::move(work)));
+    const u64 list_seq = impl->queue.Push(std::move(work));
+    if (impl->tracker.trace) {
+        LOG_INFO(HW_GPU, "trace {} list {:08X}+{:X} draws {} reads {} streams {} writes {}",
+                 list_seq, addr, size, walk.draws, walk.footprint.reads.size(),
+                 walk.footprint.streams.size(), walk.footprint.writes.size());
+        for (const auto& w : walk.footprint.writes) {
+            LOG_INFO(HW_GPU, "trace   writes {:08X}+{:X}", w.addr, w.size);
+        }
+    }
+    impl->tracker.Queued(walk.footprint, list_seq);
     config.trigger[index] = 0;
 }
 
@@ -726,7 +735,12 @@ void GPU::MemoryFill(u32 index, u32 intr_index) {
         return;
     }
 
-    impl->tracker.Queued(FillFootprint(config), impl->queue.Push(Work::Fill{config}));
+    const u64 fill_seq = impl->queue.Push(Work::Fill{config});
+    if (impl->tracker.trace) {
+        LOG_INFO(HW_GPU, "trace {} fill {:08X}-{:08X}", fill_seq, config.GetStartAddress(),
+                 config.GetEndAddress());
+    }
+    impl->tracker.Queued(FillFootprint(config), fill_seq);
 
     // Treat fill as texture transfer from VRAM
     u64 delay = DelayGenerator::CalculateDelayNanoseconds(
@@ -777,6 +791,11 @@ void GPU::MemoryTransfer() {
             config.input_width * config.input_height * BytesPerPixel(config.input_format));
     }
     const u64 seq = impl->queue.Push(Work::Transfer{config, allowed});
+    if (impl->tracker.trace) {
+        LOG_INFO(HW_GPU, "trace {} transfer {:08X} -> {:08X} copy {}", seq,
+                 config.GetPhysicalInputAddress(), config.GetPhysicalOutputAddress(),
+                 config.is_texture_copy.Value());
+    }
     if (allowed) {
         impl->tracker.Queued(TransferFootprint(config), seq);
     }
@@ -796,6 +815,11 @@ void GPU::VBlankCallback(std::uintptr_t user_data, s64 cycles_late) {
     std::copy_n(impl->regs.framebuffer_config, 2, present.framebuffers.begin());
     impl->tracker.Queued(PresentFootprint(impl->regs), impl->queue.Push(std::move(present)));
     ++impl->presents;
+    static const bool trace_gpu = std::getenv("AZAHAR_GPU_TRACE") != nullptr;
+    impl->tracker.trace = trace_gpu && impl->presents >= 120 && impl->presents < 122;
+    if (impl->tracker.trace) {
+        LOG_INFO(HW_GPU, "trace present {}", impl->presents);
+    }
     static const bool log_stats = std::getenv("AZAHAR_GPU_STATS") != nullptr;
     if (log_stats && impl->presents % 60 == 0) {
         const auto queue = impl->queue.TakeStats();
