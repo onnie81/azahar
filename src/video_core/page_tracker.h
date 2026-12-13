@@ -48,6 +48,9 @@ public:
     /// The guest is about to write [addr, addr + size).
     void GuestWrite(PAddr addr, u32 size);
 
+    /// Whether queued or finished GPU work may hold bytes of [addr, addr + size) newer than memory.
+    bool HasDirty(PAddr addr, u32 size);
+
     /// Forgets every page, once the GPU has dropped all it held.
     void Clear();
 
