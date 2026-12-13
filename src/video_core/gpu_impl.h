@@ -5,6 +5,7 @@
 #pragma once
 
 #include <atomic>
+#include <deque>
 
 #include "common/archives.h"
 #include "common/microprofile.h"
@@ -53,6 +54,8 @@ struct GPU::Impl {
     u64 stream_bytes = 0;
     u64 walk_us = 0;
     std::atomic<u64> host_presents = 0;
+    u64 frames_ahead = 1;          ///< Threaded mode: presents the guest may queue past the host's.
+    std::deque<u64> queued_presents; ///< Threaded mode: the queue numbers of those presents.
 
     explicit Impl(Core::System& system, Frontend::EmuWindow& emu_window,
                   Frontend::EmuWindow* secondary_window, GpuMode mode)
