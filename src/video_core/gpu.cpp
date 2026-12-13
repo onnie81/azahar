@@ -784,6 +784,18 @@ void GPU::VBlankCallback(std::uintptr_t user_data, s64 cycles_late) {
     std::copy_n(impl->regs.framebuffer_config, 2, present.framebuffers.begin());
     impl->tracker.Queued(PresentFootprint(impl->regs), impl->queue.Push(std::move(present)));
     ++impl->presents;
+    static const bool log_stats = std::getenv("AZAHAR_GPU_STATS") != nullptr;
+    if (log_stats && impl->presents % 60 == 0) {
+        const auto queue = impl->queue.TakeStats();
+        const auto& tracker = impl->tracker.GetStats();
+        LOG_INFO(HW_GPU,
+                 "GPU stats, 60 frames: guest waits {} ({} us), host busy {} us idle {} us, {} "
+                 "items, tracker flushes {} invalidates {} waits {} traps {} pages {} reads {} "
+                 "writes {}",
+                 queue.guest_waits, queue.guest_wait_us, queue.host_busy_us, queue.host_idle_us,
+                 queue.items, tracker.flushes, tracker.invalidates, tracker.waits, tracker.traps,
+                 tracker.trapped_pages, tracker.guest_reads, tracker.guest_writes);
+    }
     if (impl->queue.Mode() == GpuMode::Deferred) {
         impl->queue.Drain();
     }
