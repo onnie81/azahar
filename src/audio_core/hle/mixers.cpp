@@ -5,6 +5,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <iterator>
+#include <memory>
 #include "audio_core/hle/common.h"
 #include "audio_core/hle/legacy_state.h"
 #include "audio_core/hle/mixers.h"
@@ -409,6 +411,70 @@ void Mixers::LoadLegacyState(const Legacy::Mixers& legacy) {
         config.b = q7(delay.b);
         state.delay_effect[i].ParseConfig(config, i);
     }
+}
+
+void Mixers::FinishLegacyLoad(const SharedMemory& newer, const SharedMemory& older) {
+    // The application writes a setting once, in the region of that frame, so each comes from the
+    // region that has it.
+    using D = DspConfiguration;
+    auto memory = std::make_unique<SharedMemory>(newer);
+    D& config = memory->dsp_configuration;
+    const D& other = older.dsp_configuration;
+    config.dirty_raw = 0;
+    const auto take = [&config](auto& field, const auto& other_field, u32 dirty) {
+        if (field == 0) {
+            field = other_field;
+        }
+        if (field != 0) {
+            config.dirty_raw = config.dirty_raw | dirty;
+        }
+    };
+    take(config.rear_ratio, other.rear_ratio, decltype(D::rear_ratio_dirty)::mask);
+    take(config.clipping_mode, other.clipping_mode, decltype(D::clipping_mode_dirty)::mask);
+    take(config.headphones_connected, other.headphones_connected,
+         decltype(D::headphones_connected_dirty)::mask);
+    take(config.surround_depth, other.surround_depth, decltype(D::surround_depth_dirty)::mask);
+    take(config.surround_iir_enable, other.surround_iir_enable,
+         decltype(D::surround_iir_enable_dirty)::mask);
+    take(config.surround_speaker_position, other.surround_speaker_position,
+         decltype(D::surround_speaker_position_dirty)::mask);
+    take(config.aux_front_bypass[0], other.aux_front_bypass[0],
+         decltype(D::aux_front_bypass_0_dirty)::mask);
+    take(config.aux_front_bypass[1], other.aux_front_bypass[1],
+         decltype(D::aux_front_bypass_1_dirty)::mask);
+    for (std::size_t i = 0; i < std::size(config.reverb_effect); i++) {
+        auto& reverb = config.reverb_effect[i];
+        if (reverb.enable == 0) {
+            reverb = other.reverb_effect[i];
+        }
+        if (reverb.enable != 0) {
+            reverb.dirty_raw = 0x7;
+            config.dirty_raw = config.dirty_raw | (1u << (config.reverb_effect_0_dirty.position + i));
+        }
+    }
+    const auto table = [&config](auto& field, const auto& other_field, u32 dirty) {
+        const auto written = [](const auto& t) {
+            const auto* bytes = reinterpret_cast<const u8*>(&t);
+            return std::any_of(bytes, bytes + sizeof(t), [](u8 value) { return value != 0; });
+        };
+        if (!written(field)) {
+            field = other_field;
+        }
+        if (written(field)) {
+            config.dirty_raw = config.dirty_raw | dirty;
+        }
+    };
+    table(memory->surround_special_filter, older.surround_special_filter,
+          decltype(D::surround_special_filter_dirty)::mask);
+    table(memory->surround_speaker_fir, older.surround_speaker_fir,
+          decltype(D::surround_speaker_fir_dirty)::mask);
+    table(memory->surround_headphone_fir, older.surround_headphone_fir,
+          decltype(D::surround_headphone_fir_dirty)::mask);
+    table(memory->surround_speaker_iir, older.surround_speaker_iir,
+          decltype(D::surround_speaker_iir_dirty)::mask);
+    table(memory->surround_headphone_iir, older.surround_headphone_iir,
+          decltype(D::surround_headphone_iir_dirty)::mask);
+    ParseConfig(*memory);
 }
 
 } // namespace AudioCore::HLE

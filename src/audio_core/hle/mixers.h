@@ -37,6 +37,11 @@ public:
 
     /// Takes the state of the mixer from a version 1 save state, with the surround filters set.
     void LoadLegacyState(const Legacy::Mixers& legacy);
+    /**
+     * Completes the state taken from a version 1 save state with the settings it did not have,
+     * from the configuration the application wrote, which the newer region has first.
+     */
+    void FinishLegacyLoad(const SharedMemory& newer, const SharedMemory& older);
 
     /// The aux returns are read from aux_samples and then replaced by the aux sends. The
     /// configuration is read from region, which the surround settings may also write to.

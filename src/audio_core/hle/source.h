@@ -52,11 +52,12 @@ public:
     /// Takes the state of the source from a version 1 save state.
     void LoadLegacyState(const Legacy::Source& legacy);
     /**
-     * Moves the queued buffers taken from a version 1 save state to the slots the application
-     * wrote them to, found in the configuration of either region.
+     * Completes the state taken from a version 1 save state with the configuration the
+     * application wrote, which the newer region has first: the slots of the queued buffers, and
+     * the settings the old state did not have.
      */
-    void ResolveLegacyQueue(const SourceConfiguration::Configuration& region_0,
-                            const SourceConfiguration::Configuration& region_1);
+    void FinishLegacyLoad(const SourceConfiguration::Configuration& newer,
+                          const SourceConfiguration::Configuration& older);
 
     /**
      * This is called once every audio frame. This performs per-source processing every frame.

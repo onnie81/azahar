@@ -875,14 +875,38 @@ void Source::LoadLegacyState(const Legacy::Source& legacy) {
     state.queue_mask = state.queue_filled;
 }
 
-void Source::ResolveLegacyQueue(const SourceConfiguration::Configuration& region_0,
-                                const SourceConfiguration::Configuration& region_1) {
+void Source::FinishLegacyLoad(const SourceConfiguration::Configuration& newer,
+                              const SourceConfiguration::Configuration& older) {
+    // The application writes a setting once, in the region of that frame.
+    using C = SourceConfiguration::Configuration;
+    C config = newer;
+    config.dirty_raw = 0;
+    if (config.filters_enabled == 0) {
+        config.filters_enabled = older.filters_enabled;
+        config.simple_filter = older.simple_filter;
+        config.biquad_filter = older.biquad_filter;
+    }
+    if (config.filters_enabled != 0) {
+        config.dirty_raw = config.dirty_raw | decltype(C::filters_enabled_dirty)::mask |
+                           decltype(C::simple_filter_dirty)::mask |
+                           decltype(C::biquad_filter_dirty)::mask;
+    }
+    if (config.polyphase_table == 0) {
+        config.polyphase_table = older.polyphase_table;
+    }
+    config.interpolation_mode = state.interpolation_mode;
+    config.interpolation_dirty.Assign(1);
+    s16_le coeffs[16];
+    std::copy(state.adpcm_coeffs.begin(), state.adpcm_coeffs.end(), coeffs);
+    ParseConfig(config, coeffs);
+
+    // The queued buffers go to the slots they were written to.
     const std::size_t count = static_cast<std::size_t>(std::popcount(state.queue_filled));
     if (count == 0 || state.queue_next != 0) {
         return;
     }
     const auto slot_of = [&](const Buffer& buffer) -> std::optional<std::size_t> {
-        for (const auto* config : {&region_0, &region_1}) {
+        for (const auto* config : {&newer, &older}) {
             for (std::size_t i = 0; i < state.queue.size(); i++) {
                 const auto& b = config->buffers[i];
                 if (b.buffer_id == buffer.buffer_id &&

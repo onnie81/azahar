@@ -131,7 +131,7 @@ private:
     std::function<void(Service::DSP::InterruptType type, DspPipe pipe)> interrupt_handler{};
 
     bool load_legacy_state = false;
-    bool resolve_legacy_queues = false;
+    bool finish_legacy_load = false;
     /// The memory a version 1 state saved while the DSP slept restores at the wakeup.
     std::unique_ptr<HLE::DspMemory> legacy_wake_memory;
 
@@ -163,7 +163,7 @@ private:
         // Version 1 states do not have the surround filters, which come with the DSP program.
         mixers.SetSurroundFilters(LegacySurroundFilters());
         mixers.LoadLegacyState(legacy->mixers);
-        resolve_legacy_queues = true;
+        finish_legacy_load = true;
         legacy_wake_memory.reset();
         if (dsp_state == DspState::Sleeping) {
             legacy_wake_memory = std::make_unique<HLE::DspMemory>(legacy->backup_dsp_memory);
@@ -520,12 +520,13 @@ StereoFrame16 DspHle::Impl::GenerateCurrentFrame() {
 
     HLE::IntermediateMixes intermediate_mixes;
 
-    if (resolve_legacy_queues) {
-        resolve_legacy_queues = false;
+    if (finish_legacy_load) {
+        finish_legacy_load = false;
         for (std::size_t i = 0; i < HLE::num_sources; i++) {
-            sources[i].ResolveLegacyQueue(dsp_memory->region_0.source_configurations.config[i],
-                                          dsp_memory->region_1.source_configurations.config[i]);
+            sources[i].FinishLegacyLoad(read.source_configurations.config[i],
+                                        write.source_configurations.config[i]);
         }
+        mixers.FinishLegacyLoad(read, write);
     }
 
     // Generate intermediate mixes
