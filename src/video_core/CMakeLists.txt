@@ -17,6 +17,8 @@ add_library(video_core STATIC EXCLUDE_FROM_ALL
     gpu_impl.h
     gpu_queue.cpp
     gpu_queue.h
+    page_tracker.cpp
+    page_tracker.h
     pica_types.h
     precompiled_headers.h
     rasterizer_accelerated.cpp

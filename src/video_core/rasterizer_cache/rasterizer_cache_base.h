@@ -78,7 +78,6 @@ class RasterizerCache {
                                                 boost::icl::inter_section, SurfaceInterval>;
 
     using SurfaceRect_Tuple = std::pair<SurfaceId, Common::Rectangle<u32>>;
-    using PageMap = boost::icl::interval_map<u32, int>;
 
 public:
     explicit RasterizerCache(Memory::MemorySystem& memory, CustomTexManager& custom_tex_manager,
@@ -358,7 +357,6 @@ private:
     void UnregisterAll();
 
     /// Increase/decrease the number of surface in pages touching the specified region
-    void UpdatePagesCachedCount(PAddr addr, u32 size, int delta);
 
     /// Records how a surface was used in the current frame, while debug tracking is enabled
     void MarkDebugUsage([[maybe_unused]] Surface& surface,
@@ -421,7 +419,6 @@ private:
     Common::SlotVector<Sampler> slot_samplers;
     Common::SlotVector<Framebuffer> slot_framebuffers;
     SurfaceMap dirty_regions;
-    PageMap cached_pages;
     u32 resolution_scale_factor;
     u8 sample_count;
     FramebufferParams fb_params;
