@@ -51,6 +51,10 @@ public:
         u64 flushes = 0;
         u64 invalidates = 0;
         u64 waits = 0;
+        u64 traps = 0;
+        u64 trapped_pages = 0;
+        u64 guest_reads = 0;
+        u64 guest_writes = 0;
     };
     const Stats& GetStats() const {
         return stats;
