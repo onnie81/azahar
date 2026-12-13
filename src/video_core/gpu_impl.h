@@ -15,6 +15,7 @@
 #include "video_core/gpu_access_audit.h"
 #include "video_core/gpu_debugger.h"
 #include "video_core/gpu_queue.h"
+#include "video_core/page_tracker.h"
 #include "video_core/pica/front_end.h"
 #include "video_core/pica/pica_core.h"
 #include "video_core/pica/regs_lcd.h"
@@ -44,6 +45,7 @@ struct GPU::Impl {
     Pica::FrontEnd front_end;
     Pica::FrontEnd::ListWalk walk;
     GpuQueue queue;
+    PageTracker tracker;
     std::unique_ptr<GpuAccessAudit> audit;
 
     explicit Impl(Core::System& system, Frontend::EmuWindow& emu_window,
@@ -53,8 +55,10 @@ struct GPU::Impl {
           renderer{VideoCore::CreateRenderer(emu_window, secondary_window, pica, system)},
           rasterizer{renderer->Rasterizer()},
           sw_blitter{std::make_unique<SwRenderer::SwBlitter>(memory, rasterizer)},
-          regs{pica.regs}, regs_lcd{pica.regs_lcd}, front_end{memory, regs.internal},
-          queue{mode, [this](GpuWork& work) { Run(work); }} {}
+          regs{pica.regs}, regs_lcd{pica.regs_lcd},
+          front_end{memory, regs.internal,
+                    [this](PAddr addr, u32 size) { tracker.GuestRead(addr, size); }},
+          queue{mode, [this](GpuWork& work) { Run(work); }}, tracker{memory, queue} {}
     ~Impl() = default;
 
     /// Runs one item of GPU work, on the host.

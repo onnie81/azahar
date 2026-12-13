@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include <functional>
 #include <vector>
 #include "common/common_types.h"
 #include "video_core/pica/pica_core.h"
@@ -42,8 +43,11 @@ struct Footprint {
  */
 class FrontEnd {
 public:
+    /// Called before the front end reads guest memory, so the GPU writes back what it holds.
+    using GuestReadHook = std::function<void(PAddr addr, u32 size)>;
+
     /// The front end walks lists over the guest's register file, regs.
-    FrontEnd(Memory::MemorySystem& memory, RegsInternal& regs);
+    FrontEnd(Memory::MemorySystem& memory, RegsInternal& regs, GuestReadHook guest_read);
 
     using Segment = PicaCore::ListSegment;
 
@@ -107,6 +111,7 @@ private:
 
     Memory::MemorySystem& memory;
     RegsInternal& regs;
+    GuestReadHook guest_read;
     DelayGenerator delay{};
     PicaCore::CommandList cmd_list{};
     ListWalk* walk = nullptr;
