@@ -4,6 +4,9 @@
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
+#include <functional>
+#include <mutex>
 #include <thread>
 #include <QApplication>
 #include <QHBoxLayout>
@@ -106,7 +109,8 @@ void EmuThread::run() {
         system.frame_limiter.WaitOnce();
     }
 
-    const auto run_guest = [this] {
+    // before_slice returns true when it handed the next slice's turn to something else.
+    const auto run_guest = [this](const std::function<bool()>& before_slice) {
         system.RegisterCoreLoopThreadId();
 
         // Holds whether the cpu was running during the last iteration,
@@ -118,6 +122,9 @@ void EmuThread::run() {
                 if (!was_active)
                     emit DebugModeLeft();
 
+                if (before_slice()) {
+                    continue;
+                }
                 const Core::System::ResultStatus result = system.RunLoop();
                 if (result == Core::System::ResultStatus::ShutdownRequested) {
                     // Notify frontend we shutdown
@@ -152,20 +159,59 @@ void EmuThread::run() {
 
     if (system.GPU().Mode() == VideoCore::GpuMode::Threaded) {
         // The GPU work runs here, where the graphics context is current, and the guest on a thread
-        // of its own.
+        // of its own. Resets and save states replace the GPU, so they run here too while the
+        // guest waits.
         std::atomic<bool> guest_done{false};
+        std::mutex handoff_mutex;
+        std::condition_variable handoff_done;
+        bool handoff = false;
+        bool ran = true;
+        const auto before_slice = [&] {
+            // A save state waiting for async operations lets the guest run between tries.
+            if (!ran || !system.HasDeferredSignals()) {
+                ran = true;
+                return false;
+            }
+            ran = false;
+            std::unique_lock lock{handoff_mutex};
+            handoff = true;
+            system.GPU().WakeHost();
+            handoff_done.wait(lock, [&] { return !handoff; });
+            return true;
+        };
+        system.SetSignalsDeferred(true);
         std::thread guest{[&] {
-            run_guest();
+            run_guest(before_slice);
             guest_done = true;
             system.GPU().WakeHost();
         }};
+        const auto has_handoff = [&] {
+            std::scoped_lock lock{handoff_mutex};
+            return handoff;
+        };
         while (!guest_done) {
-            system.GPU().RunHost([&] { return guest_done.load(); }, false);
+            system.GPU().RunHost([&] { return guest_done || has_handoff(); }, false);
+            if (!has_handoff()) {
+                continue;
+            }
+            system.GPU().RunHost([] { return true; }, true);
+            const Core::System::ResultStatus result = system.RunDeferredSignals();
+            if (result == Core::System::ResultStatus::ShutdownRequested) {
+                emit ErrorThrown(result, "");
+                stop_run = true;
+            } else if (result != Core::System::ResultStatus::Success) {
+                this->SetRunning(false);
+                emit ErrorThrown(result, system.GetStatusDetails());
+            }
+            std::scoped_lock lock{handoff_mutex};
+            handoff = false;
+            handoff_done.notify_all();
         }
         guest.join();
         system.GPU().RunHost([] { return true; }, true);
+        system.SetSignalsDeferred(false);
     } else {
-        run_guest();
+        run_guest([] { return false; });
     }
 
     // Shutdown the core emulation

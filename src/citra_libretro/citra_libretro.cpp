@@ -77,6 +77,7 @@ public:
             frames_ahead = std::strtoul(ahead, nullptr, 10);
         }
         LibRetro::SetAudioBuffered(true);
+        Core::System::GetInstance().SetSignalsDeferred(true);
         thread = std::thread([this] { Run(); });
     }
 
@@ -88,12 +89,21 @@ public:
         }
         start.notify_all();
         thread.join();
+        Core::System::GetInstance().SetSignalsDeferred(false);
         LibRetro::SetAudioBuffered(false);
     }
 
     /// Runs a guest frame, and the GPU work until the frame is presented or the guest fails.
     Core::System::ResultStatus RunFrame(EmuWindow_LibRetro& window) {
         auto& system = Core::System::GetInstance();
+        if (system.HasDeferredSignals()) {
+            // A reset or a save state replaces the GPU, so it runs here with the guest stopped.
+            WaitIdle();
+            const auto result = system.RunDeferredSignals();
+            if (result != Core::System::ResultStatus::Success) {
+                return result;
+            }
+        }
         LibRetro::SnapshotInput();
         {
             std::scoped_lock lock{mutex};
