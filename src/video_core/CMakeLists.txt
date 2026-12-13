@@ -58,6 +58,8 @@ add_library(video_core STATIC EXCLUDE_FROM_ALL
     pica/shader_unit.h
     pica/packed_attribute.h
     pica/vertex_loader.cpp
+    pica/vertex_workers.cpp
+    pica/vertex_workers.h
     pica/vertex_loader.h
     rasterizer_cache/framebuffer_base.h
     rasterizer_cache/pixel_format.cpp
@@ -96,6 +98,8 @@ add_library(video_core STATIC EXCLUDE_FROM_ALL
     shader/generator/shader_uniforms.cpp
     shader/generator/shader_uniforms.h
     shader/shader.cpp
+    shader/unit_state_analysis.cpp
+    shader/unit_state_analysis.h
     shader/shader.h
     shader/shader_interpreter.cpp
     shader/shader_interpreter.h
