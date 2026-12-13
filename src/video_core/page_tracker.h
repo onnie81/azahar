@@ -103,6 +103,7 @@ private:
     /// Whether the GPU may have written bytes of [addr, addr + size) in the page.
     bool WrittenBytes(u32 index, PAddr addr, u32 size) const;
     void SetTrapped(u32 first, u32 last, bool trapped);
+    void AddBeside(PAddr addr, u32 size);
     void PushWritesBeside();
     void Wait(u64 seq);
     template <typename F>
