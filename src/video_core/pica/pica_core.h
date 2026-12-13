@@ -18,6 +18,8 @@
 #include "video_core/pica/regs_lcd.h"
 #include "video_core/pica/shader_setup.h"
 #include "video_core/pica/shader_unit.h"
+#include "video_core/pica/vertex_workers.h"
+#include "video_core/shader/unit_state_analysis.h"
 
 namespace Memory {
 class MemorySystem;
@@ -115,6 +117,8 @@ private:
     }
 };
 
+class VertexLoader;
+
 class PicaCore {
 public:
     explicit PicaCore(Memory::MemorySystem& memory, std::shared_ptr<DebugContext> debug_context_);
@@ -143,6 +147,9 @@ public:
     /// Time spent in hardware and software draws, in microseconds, for the GPU statistics.
     std::atomic<u64> hw_draw_us = 0;
     std::atomic<u64> sw_draw_us = 0;
+    /// Software vertex shader runs split across the vertex workers, and run in order.
+    std::atomic<u64> split_vertices = 0;
+    std::atomic<u64> ordered_vertices = 0;
 
 private:
     void InitializeRegs();
@@ -158,6 +165,15 @@ private:
     void DrawArrays(bool is_indexed);
 
     void LoadVertices(bool is_indexed);
+
+    /// Runs the vertex shader of each distinct vertex of a block on the vertex workers, then
+    /// hands the outputs to the geometry pipeline in draw order.
+    void LoadVerticesSplit(const VertexLoader& loader, PAddr base_address, const u8* indices_8,
+                           const u16* indices_16, bool index_u16, bool is_indexed);
+
+    static constexpr u32 SplitMinVertices = 96;
+    static constexpr u32 SplitBlockVertices = 4096;
+    static constexpr u32 SplitPartVertices = 48;
 
 public:
     union Regs {
@@ -443,6 +459,19 @@ private:
     void OnRegProcessed(u32 id);
 
     std::unique_ptr<ShaderEngine> shader_engine;
+
+    VertexWorkers vertex_workers;
+    Shader::UnitStateCache unit_state_cache;
+    struct VertexSlot {
+        u32 block = 0;
+        u32 slot = 0;
+    };
+    std::vector<VertexSlot> vertex_slots;
+    u32 vertex_block = 0;
+    std::vector<u32> block_vertices;
+    std::vector<u32> block_order;
+    std::vector<AttributeBuffer> block_inputs;
+    std::vector<AttributeBuffer> block_outputs;
 };
 
 #define GPU_REG_INDEX(field_name) (offsetof(Pica::PicaCore::Regs, field_name) / sizeof(u32))
