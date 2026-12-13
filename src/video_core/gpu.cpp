@@ -232,6 +232,7 @@ GPU::GPU(Core::System& system, Frontend::EmuWindow& emu_window,
     if (impl->queue.Mode() != GpuMode::Off) {
         impl->tracker.SetCopies(&impl->page_copies);
     }
+    impl->pica.measure = std::getenv("AZAHAR_GPU_STATS") != nullptr;
     impl->frames_ahead = Settings::values.gpu_frames_ahead.GetValue();
     if (const char* ahead = std::getenv("AZAHAR_GPU_FRAMES_AHEAD")) {
         impl->frames_ahead = std::strtoul(ahead, nullptr, 10);
@@ -751,7 +752,9 @@ void GPU::SubmitCmdList(u32 index) {
     }
 
     MICROPROFILE_SCOPE(GPU_CmdlistProcessing);
-    const auto walk_start = std::chrono::steady_clock::now();
+    const bool measure = impl->pica.measure;
+    const auto walk_start =
+        measure ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
 
     const PAddr addr = config.GetPhysicalAddress(index);
     const u32 size = config.GetSize(index);
@@ -790,9 +793,11 @@ void GPU::SubmitCmdList(u32 index) {
         work.streams.Copy(impl->memory, walk.footprint.streams);
         impl->stream_bytes += work.streams.Size();
     }
-    impl->walk_us += std::chrono::duration_cast<std::chrono::microseconds>(
-                         std::chrono::steady_clock::now() - walk_start)
-                         .count();
+    if (measure) {
+        impl->walk_us += std::chrono::duration_cast<std::chrono::microseconds>(
+                             std::chrono::steady_clock::now() - walk_start)
+                             .count();
+    }
     impl->tracker.Queued(walk.footprint, impl->queue.Push(std::move(work)));
     config.trigger[index] = 0;
 }
