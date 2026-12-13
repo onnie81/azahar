@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <span>
 #include <vector>
 #include "common/common_types.h"
@@ -138,6 +139,10 @@ public:
     const DelayGenerator& PendingDelay() const {
         return delay_generator;
     }
+
+    /// Time spent in hardware and software draws, in microseconds, for the GPU statistics.
+    std::atomic<u64> hw_draw_us = 0;
+    std::atomic<u64> sw_draw_us = 0;
 
 private:
     void InitializeRegs();
