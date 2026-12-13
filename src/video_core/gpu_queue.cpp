@@ -3,14 +3,59 @@
 // Refer to the LICENSE.txt file included.
 
 #include <chrono>
+#include <cstdlib>
 #include <utility>
+#ifdef _MSC_VER
+#include <intrin.h>
+#endif
 #include "common/assert.h"
 #include "video_core/gpu_queue.h"
 
 namespace VideoCore {
 
+namespace {
+
+void CpuRelax() {
+#if defined(_MSC_VER) && (defined(_M_X64) || defined(_M_IX86))
+    _mm_pause();
+#elif defined(__x86_64__) || defined(__i386__)
+    __builtin_ia32_pause();
+#elif defined(__aarch64__)
+    asm volatile("yield");
+#endif
+}
+
+// Spins up to the given time for a condition before the caller sleeps: waking a sleeping thread
+// costs more than the short gaps between items.
+template <typename F>
+bool SpinFor(std::chrono::microseconds limit, F&& ready) {
+    if (limit.count() == 0) {
+        return ready();
+    }
+    const auto until = std::chrono::steady_clock::now() + limit;
+    for (;;) {
+        for (int i = 0; i < 64; ++i) {
+            if (ready()) {
+                return true;
+            }
+            CpuRelax();
+        }
+        if (std::chrono::steady_clock::now() >= until) {
+            return ready();
+        }
+    }
+}
+
+} // Anonymous namespace
+
 GpuQueue::GpuQueue(GpuMode mode_, Runner runner_)
-    : mode{mode_}, runner{std::move(runner_)}, host_thread{std::this_thread::get_id()} {}
+    : mode{mode_}, runner{std::move(runner_)}, host_thread{std::this_thread::get_id()} {
+    if (const char* us = std::getenv("AZAHAR_GPU_SPIN_US")) {
+        spin = std::chrono::microseconds{std::strtoul(us, nullptr, 10)};
+    } else {
+        spin = std::chrono::microseconds{200};
+    }
+}
 
 GpuQueue::~GpuQueue() = default;
 
@@ -31,6 +76,7 @@ u64 GpuQueue::Push(GpuWork&& work) {
     std::scoped_lock lock{mutex};
     pending.push_back(std::move(work));
     const u64 seq = ++queued;
+    pushed.store(seq, std::memory_order_release);
     if (mode == GpuMode::Threaded) {
         changed.notify_all();
     }
@@ -42,11 +88,12 @@ void GpuQueue::WaitFor(u64 seq) {
         RunUntil(seq);
         return;
     }
-    std::unique_lock lock{mutex};
-    if (completed >= seq) {
+    if (completed.load(std::memory_order_acquire) >= seq) {
         return;
     }
     const auto start = std::chrono::steady_clock::now();
+    SpinFor(spin, [&] { return completed.load(std::memory_order_acquire) >= seq; });
+    std::unique_lock lock{mutex};
     changed.wait(lock, [&] { return completed >= seq; });
     stats.guest_waits++;
     stats.guest_wait_us += std::chrono::duration_cast<std::chrono::microseconds>(
@@ -64,8 +111,7 @@ u64 GpuQueue::Queued() const {
 }
 
 u64 GpuQueue::Completed() const {
-    std::scoped_lock lock{mutex};
-    return completed;
+    return completed.load(std::memory_order_acquire);
 }
 
 bool GpuQueue::OnHost() const {
@@ -103,6 +149,12 @@ void GpuQueue::RunHost(const std::function<bool()>& done, bool drain) {
     };
     for (;;) {
         const auto idle_start = Clock::now();
+        if (pending.empty() && !done()) {
+            const u64 taken = completed.load(std::memory_order_relaxed);
+            lock.unlock();
+            SpinFor(spin, [&] { return pushed.load(std::memory_order_acquire) != taken; });
+            lock.lock();
+        }
         changed.wait(lock, [&] { return !pending.empty() || done(); });
         stats.host_idle_us += us(Clock::now() - idle_start);
         if (done() && (!drain || pending.empty())) {

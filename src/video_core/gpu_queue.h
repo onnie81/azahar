@@ -5,6 +5,8 @@
 #pragma once
 
 #include <array>
+#include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <deque>
 #include <functional>
@@ -130,7 +132,9 @@ private:
     Runner runner;
     std::deque<GpuWork> pending;
     u64 queued = 0;
-    u64 completed = 0;
+    std::atomic<u64> completed = 0;
+    std::atomic<u64> pushed = 0;
+    std::chrono::microseconds spin{};
 
     mutable std::mutex mutex;
     std::condition_variable changed;
