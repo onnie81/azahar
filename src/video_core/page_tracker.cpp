@@ -69,9 +69,13 @@ void Merge(const std::vector<Pica::MemoryRange>& ranges, std::vector<Pica::Memor
 } // Anonymous namespace
 
 PageTracker::PageTracker(Memory::MemorySystem& memory_, GpuQueue& queue_)
-    : memory{memory_}, queue{queue_}, pages(TotalPages) {}
+    : memory{memory_}, queue{queue_}, pages(TotalPages) {
+    queue.SetBeforePush([this] { PushWritesBeside(); });
+}
 
-PageTracker::~PageTracker() = default;
+PageTracker::~PageTracker() {
+    queue.SetBeforePush({});
+}
 
 std::optional<u32> PageTracker::Index(PAddr addr) const {
     for (const auto& region : regions) {
@@ -238,14 +242,34 @@ void PageTracker::GuestWrite(PAddr addr, u32 size) {
     }
     if (beside && !dirty) {
         // The GPU's bytes in these pages are not in memory yet, so only the bytes written change.
+        // Writes between two pieces of work share one invalidation, queued before the second.
         stats.writes_beside++;
-        if (copies != nullptr && last_reader > queue.Completed()) {
-            const u64 seq = queue.Push(Work::Invalidate{addr, size});
-            copies->Add(addr, {memory.GetPhysicalPointer(addr), size}, seq);
-        } else {
-            Wait(last_reader);
-            queue.Push(Work::Invalidate{addr, size});
+        const u64 end = static_cast<u64>(addr) + size;
+        bool overlaps = false;
+        for (const auto& range : pending_beside) {
+            const u64 range_end = static_cast<u64>(range.addr) + range.size;
+            if (addr >= range.addr && end <= range_end) {
+                return;
+            }
+            overlaps |= addr < range_end && range.addr < end;
         }
+        const bool copy = copies != nullptr && last_reader > queue.Completed();
+        if (!copy) {
+            Wait(last_reader);
+        }
+        if (overlaps) {
+            // Part of it was written since the last work: queued after those writes, their copies
+            // of the old bytes win over this one.
+            const u64 seq = queue.Push(Work::Invalidate{addr, size});
+            if (copy) {
+                copies->Add(addr, {memory.GetPhysicalPointer(addr), size}, seq);
+            }
+            return;
+        }
+        if (copy) {
+            copies->Add(addr, {memory.GetPhysicalPointer(addr), size}, queue.Queued() + 1);
+        }
+        pending_beside.push_back({addr, size});
         return;
     }
     const PAddr start = Address(*first);
@@ -286,7 +310,21 @@ void PageTracker::GuestWrite(PAddr addr, u32 size) {
     }
 }
 
+void PageTracker::PushWritesBeside() {
+    if (pending_beside.empty()) {
+        return;
+    }
+    std::vector<Pica::MemoryRange> ranges;
+    Merge(pending_beside, ranges);
+    pending_beside.clear();
+    for (const auto& range : ranges) {
+        stats.invalidates++;
+        queue.Push(Work::Invalidate{range.addr, range.size});
+    }
+}
+
 void PageTracker::Clear() {
+    pending_beside.clear();
     std::optional<u32> run_first;
     u32 run_last = 0;
     for (u32 index = 0; index < TotalPages; ++index) {

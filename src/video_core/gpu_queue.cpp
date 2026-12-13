@@ -60,6 +60,11 @@ GpuQueue::GpuQueue(GpuMode mode_, Runner runner_)
 GpuQueue::~GpuQueue() = default;
 
 u64 GpuQueue::Push(GpuWork&& work) {
+    if (before_push && !in_before_push) {
+        in_before_push = true;
+        before_push();
+        in_before_push = false;
+    }
     if (mode == GpuMode::Off) {
         const u64 seq = ++queued;
         const auto start = std::chrono::steady_clock::now();
