@@ -4,8 +4,8 @@
 
 #version 450 core
 
-// Moves guest memory words from the staged rows of one tiled 32-bit surface into the staged rows
-// of another, each pixel found through its guest address, as a readback and an upload would.
+// Moves guest memory words from the staged rows of one 32-bit surface into the staged rows of
+// another, each pixel found through its guest address, as a readback and an upload would.
 
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 
@@ -13,8 +13,8 @@ layout(binding = 2) buffer Staging {
     uint words[];
 } staging;
 
-#define FORMAT_RGBA8 0u
 #define FORMAT_D24S8 1u
+#define FORMAT_LINEAR 2u
 
 layout(push_constant, std430) uniform Info {
     uint start;
@@ -35,9 +35,13 @@ layout(push_constant, std430) uniform Info {
     uint dst_format;
 };
 
-// The staged texel of a byte offset into a tiled 32-bit surface. Guest rows run from the start
-// of memory, host rows from the other end.
-uint StagedTexel(uint offset, uint width, uint height, uint first_row) {
+// The staged texel of a byte offset into a 32-bit surface. Guest rows run from the start of
+// memory; a tiled surface's host rows from the other end, a linear one's in the same order.
+uint StagedTexel(uint offset, uint width, uint height, uint first_row, uint format) {
+    if ((format & FORMAT_LINEAR) != 0u) {
+        const uint w = offset >> 2;
+        return (w / width - first_row) * width + w % width;
+    }
     const uint tile = offset >> 8;
     const uint m = (offset >> 2) & 63u;
     const uint tiles_per_row = width >> 3;
@@ -57,17 +61,17 @@ void main() {
     }
     const uint addr = start + i * 4u;
 
-    const uint s = StagedTexel(addr - src_addr, src_width, src_height, src_first_row);
+    const uint s = StagedTexel(addr - src_addr, src_width, src_height, src_first_row, src_format);
     uint word;
-    if (src_format == FORMAT_RGBA8) {
+    if ((src_format & FORMAT_D24S8) == 0u) {
         word = SwapBytes(staging.words[src_base + s]);
     } else {
         const uint stencil = (staging.words[src_stencil_base + (s >> 2)] >> ((s & 3u) * 8u)) & 0xFFu;
         word = (staging.words[src_base + s] & 0xFFFFFFu) | (stencil << 24);
     }
 
-    const uint d = StagedTexel(addr - dst_addr, dst_width, dst_height, dst_first_row);
-    if (dst_format == FORMAT_RGBA8) {
+    const uint d = StagedTexel(addr - dst_addr, dst_width, dst_height, dst_first_row, dst_format);
+    if ((dst_format & FORMAT_D24S8) == 0u) {
         staging.words[dst_base + d] = SwapBytes(word);
     } else {
         staging.words[dst_base + d] = word & 0xFFFFFFu;
