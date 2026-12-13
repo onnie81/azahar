@@ -1206,7 +1206,8 @@ void System::serialize(Archive& ar, const unsigned int file_version) {
     // loaded.
     bool dsp_lle = dynamic_cast<AudioCore::DspLle*>(dsp_core.get()) != nullptr;
     bool lle_to_hand_over = false;
-    if (file_version >= 2) {
+    // Version 3: whether the DSP was LLE.
+    if (file_version >= 3) {
         ar & dsp_lle;
     } else {
         dsp_lle = false;

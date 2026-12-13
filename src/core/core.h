@@ -648,4 +648,4 @@ private:
 
 } // namespace Core
 
-BOOST_CLASS_VERSION(Core::System, 2)
+BOOST_CLASS_VERSION(Core::System, 3)
