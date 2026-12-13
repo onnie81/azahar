@@ -28,12 +28,14 @@ class Scheduler;
 class Surface;
 class DescriptorUpdateQueue;
 
-/// A run of guest memory words, and the rows of the destination surface they fall in.
+/// A run of guest memory words, and the host rows of each surface they fall in.
 struct GuestWordsCopy {
     u32 start;
     u32 end;
-    u32 first_row;
-    u32 rows;
+    u32 src_first_row;
+    u32 src_rows;
+    u32 dst_first_row;
+    u32 dst_rows;
 };
 
 class BlitHelper {
@@ -54,10 +56,13 @@ public:
     bool DepthToBuffer(Surface& source, vk::Buffer buffer,
                        const VideoCore::BufferTextureCopy& copy);
 
-    /// Writes the guest words an RGBA8 surface holds into a D24S8 surface, through a staging
-    /// copy of the destination rows at buffer_offset.
-    void GuestWordsToDepthStencil(Surface& source, Surface& dest, vk::Buffer buffer,
-                                  u32 buffer_offset, const GuestWordsCopy& copy);
+    /// Writes the guest words one tiled 32-bit surface holds into another, through staged
+    /// copies of their rows at buffer_offset.
+    void GuestWords(Surface& source, Surface& dest, vk::Buffer buffer, u32 buffer_offset,
+                    const GuestWordsCopy& copy);
+
+    /// The staging the rows of GuestWords take, in bytes.
+    static u32 GuestWordsStaging(const GuestWordsCopy& copy, u32 src_width, u32 dst_width);
 
     void ResolveTexture(Surface& surface);
 
