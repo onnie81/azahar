@@ -167,6 +167,9 @@ GPU::GPU(Core::System& system, Frontend::EmuWindow& emu_window,
         "GPU::VBlankCallback",
         [this](uintptr_t user_data, s64 cycles_late) { VBlankCallback(user_data, cycles_late); });
     impl->timing.ScheduleEvent(FRAME_TICKS, impl->vblank_event);
+    if (const char* ahead = std::getenv("AZAHAR_GPU_FRAMES_AHEAD")) {
+        impl->frames_ahead = std::strtoul(ahead, nullptr, 10);
+    }
 
     // Bind the rasterizer to the PICA GPU
     impl->pica.BindRasterizer(impl->rasterizer);
@@ -812,7 +815,15 @@ void GPU::VBlankCallback(std::uintptr_t user_data, s64 cycles_late) {
     // Present renderered frame.
     Work::Present present{{}, impl->regs_lcd};
     std::copy_n(impl->regs.framebuffer_config, 2, present.framebuffers.begin());
-    impl->tracker.Queued(PresentFootprint(impl->regs), impl->queue.Push(std::move(present)));
+    const u64 present_seq = impl->queue.Push(std::move(present));
+    impl->tracker.Queued(PresentFootprint(impl->regs), present_seq);
+    if (impl->queue.Mode() == GpuMode::Threaded) {
+        impl->queued_presents.push_back(present_seq);
+        while (impl->queued_presents.size() > impl->frames_ahead) {
+            impl->queue.WaitFor(impl->queued_presents.front());
+            impl->queued_presents.pop_front();
+        }
+    }
     EndGuestFrame(impl->system);
     ++impl->presents;
     static const bool log_stats = std::getenv("AZAHAR_GPU_STATS") != nullptr;
