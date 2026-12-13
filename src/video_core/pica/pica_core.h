@@ -143,8 +143,6 @@ public:
     /// Time spent in hardware and software draws, in microseconds, for the GPU statistics.
     std::atomic<u64> hw_draw_us = 0;
     std::atomic<u64> sw_draw_us = 0;
-    std::atomic<u64> sampled_vs_ns = 0;
-    std::atomic<u64> sampled_gs_ns = 0;
 
 private:
     void InitializeRegs();
