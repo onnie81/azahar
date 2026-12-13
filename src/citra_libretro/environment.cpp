@@ -87,6 +87,7 @@ const std::vector<InputKey>& SnapshotKeys() {
     return keys;
 }
 
+std::mutex input_mutex;
 std::vector<int16_t> input_snapshot;
 
 std::mutex audio_mutex;
@@ -96,7 +97,9 @@ std::vector<int16_t> audio_buffer;
 } // Anonymous namespace
 
 int16_t GuestInput(unsigned port, unsigned device, unsigned index, unsigned id) {
+    std::unique_lock lock{input_mutex};
     if (input_snapshot.empty()) {
+        lock.unlock();
         return CheckInput(port, device, index, id);
     }
     const auto& keys = SnapshotKeys();
@@ -111,10 +114,12 @@ int16_t GuestInput(unsigned port, unsigned device, unsigned index, unsigned id) 
 
 void SnapshotInput() {
     const auto& keys = SnapshotKeys();
-    input_snapshot.resize(keys.size());
+    std::vector<int16_t> values(keys.size());
     for (std::size_t i = 0; i < keys.size(); ++i) {
-        input_snapshot[i] = CheckInput(keys[i].port, keys[i].device, keys[i].index, keys[i].id);
+        values[i] = CheckInput(keys[i].port, keys[i].device, keys[i].index, keys[i].id);
     }
+    std::scoped_lock lock{input_mutex};
+    input_snapshot = std::move(values);
 }
 
 void SetAudioBuffered(bool buffered) {
