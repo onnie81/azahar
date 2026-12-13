@@ -108,6 +108,59 @@ u32 TextureCopySpan(u32 size, u32 width, u32 gap) {
     return (size + width - 1) / width * (width + gap);
 }
 
+/// Does a texture copy in guest memory, as the software blitter would, when no GPU work holds
+/// newer data of its source or destination; then the guest never waits on GPU work to read what
+/// it copied. False leaves the copy to the queue.
+bool GuestTextureCopy(Memory::MemorySystem& memory, PageTracker& tracker,
+                      const Pica::DisplayTransferConfig& config) {
+    const u32 size = Common::AlignDown(config.texture_copy.size, 16);
+    const u32 input_gap = config.texture_copy.input_gap * 16;
+    const u32 output_gap = config.texture_copy.output_gap * 16;
+    const u32 input_width = input_gap == 0 ? size : config.texture_copy.input_width * 16;
+    const u32 output_width = output_gap == 0 ? size : config.texture_copy.output_width * 16;
+    if (size == 0 || input_width == 0 || output_width == 0) {
+        return false;
+    }
+    const PAddr src = config.GetPhysicalInputAddress();
+    const PAddr dst = config.GetPhysicalOutputAddress();
+    const u32 src_span = TextureCopySpan(size, input_width, input_gap);
+    const u32 dst_span = TextureCopySpan(size, output_width, output_gap);
+    u8* const src_pointer = memory.GetPhysicalPointer(src);
+    u8* const dst_pointer = memory.GetPhysicalPointer(dst);
+    if (src_pointer == nullptr || dst_pointer == nullptr ||
+        memory.GetPhysicalPointer(src + src_span - 1) != src_pointer + src_span - 1 ||
+        memory.GetPhysicalPointer(dst + dst_span - 1) != dst_pointer + dst_span - 1 ||
+        tracker.HasDirty(src, src_span) || tracker.HasDirty(dst, dst_span)) {
+        return false;
+    }
+    tracker.GuestRead(src, src_span);
+    tracker.GuestWrite(dst, dst_span);
+
+    const u8* in = src_pointer;
+    u8* out = dst_pointer;
+    u32 remaining = size;
+    u32 remaining_input = input_width;
+    u32 remaining_output = output_width;
+    while (remaining > 0) {
+        const u32 chunk = std::min({remaining_input, remaining_output, remaining});
+        std::memmove(out, in, chunk);
+        in += chunk;
+        out += chunk;
+        remaining_input -= chunk;
+        remaining_output -= chunk;
+        remaining -= chunk;
+        if (remaining_input == 0) {
+            remaining_input = input_width;
+            in += input_gap;
+        }
+        if (remaining_output == 0) {
+            remaining_output = output_width;
+            out += output_gap;
+        }
+    }
+    return true;
+}
+
 Pica::Footprint TransferFootprint(const Pica::DisplayTransferConfig& config) {
     Pica::Footprint footprint;
     if (config.is_texture_copy) {
@@ -806,9 +859,14 @@ void GPU::MemoryTransfer() {
             DelayGenerator::GetCopyMode(config.IsInputVRAM(), config.IsOutputVRAM()), true,
             config.input_width * config.input_height * BytesPerPixel(config.input_format));
     }
-    const u64 seq = impl->queue.Push(Work::Transfer{config, allowed});
-    if (allowed) {
-        impl->tracker.Queued(TransferFootprint(config), seq);
+    if (config.is_texture_copy && impl->queue.Mode() != GpuMode::Off && !impl->debug_context &&
+        GuestTextureCopy(impl->memory, impl->tracker, config)) {
+        impl->guest_copies++;
+    } else {
+        const u64 seq = impl->queue.Push(Work::Transfer{config, allowed});
+        if (allowed) {
+            impl->tracker.Queued(TransferFootprint(config), seq);
+        }
     }
 
     // Complete transfer.
@@ -842,12 +900,14 @@ void GPU::VBlankCallback(std::uintptr_t user_data, s64 cycles_late) {
         LOG_INFO(HW_GPU,
                  "GPU stats, 60 frames: guest waits {} ({} us), host busy {} us idle {} us, {} "
                  "items, tracker flushes {} invalidates {} waits {} traps {} pages {} reads {} "
-                 "writes {} copied pages {} streams copied {} KiB, guest list walks {} us",
+                 "writes {} copied pages {} streams copied {} KiB, guest list walks {} us, guest "
+                 "texture copies {}",
                  queue.guest_waits, queue.guest_wait_us, queue.host_busy_us, queue.host_idle_us,
                  queue.items, tracker.flushes, tracker.invalidates, tracker.waits, tracker.traps,
                  tracker.trapped_pages, tracker.guest_reads, tracker.guest_writes,
                  tracker.copied_pages,
-                 impl->stream_bytes >> 10, impl->walk_us);
+                 impl->stream_bytes >> 10, impl->walk_us, impl->guest_copies);
+        impl->guest_copies = 0;
         impl->stream_bytes = 0;
         impl->walk_us = 0;
         LOG_INFO(HW_GPU,
