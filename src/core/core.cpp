@@ -1050,6 +1050,12 @@ void System::serialize(Archive& ar, const unsigned int file_version) {
         timing->UnlockEventQueue();
         cheat_engine.Connect(cheats_pid);
 
+        // The shared page of version 1 states does not have whether headphones are plugged.
+        if (file_version < 2) {
+            kernel->GetSharedPageHandler().SetHeadphonesConnected(
+                Settings::values.simulate_headphones_plugged.GetValue());
+        }
+
         if (Settings::values.custom_textures) {
             custom_tex_manager->FindCustomTextures();
         }
