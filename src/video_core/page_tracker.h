@@ -1,0 +1,86 @@
+// Copyright 2026 Citra Emulator Project / Azahar Emulator Project
+// Licensed under GPLv3 or any later version
+// Refer to the LICENSE.txt file included.
+
+#pragma once
+
+#include <optional>
+#include <vector>
+#include "common/common_types.h"
+#include "video_core/pica/front_end.h"
+
+namespace Memory {
+class MemorySystem;
+}
+
+namespace VideoCore {
+
+class GpuQueue;
+
+/**
+ * Which guest pages the GPU holds a copy of, and what the guest must wait for before touching
+ * them. A page is Clean when the GPU holds nothing of it, Shared when the GPU's copy equals
+ * memory, and Dirty when the GPU may hold newer data. Pages that are not Clean trap guest
+ * accesses, which come here before they reach memory:
+ *
+ *   guest read of a Dirty page:   wait for its last writer, flush it, Shared
+ *   guest write of a Shared page: wait for its last reader, invalidate it, Clean
+ *   guest write of a Dirty page:  wait for its last reader and writer, flush and invalidate, Clean
+ *
+ * So the guest never reads data the GPU has not finished, and queued GPU work never sees data
+ * the guest changed after queueing it. It lives on the guest thread; the host never touches it.
+ */
+class PageTracker {
+public:
+    PageTracker(Memory::MemorySystem& memory, GpuQueue& queue);
+    ~PageTracker();
+
+    /// Marks the pages the work numbered seq reads and writes.
+    void Queued(const Pica::Footprint& footprint, u64 seq);
+
+    /// The guest is about to read [addr, addr + size).
+    void GuestRead(PAddr addr, u32 size);
+
+    /// The guest is about to write [addr, addr + size).
+    void GuestWrite(PAddr addr, u32 size);
+
+    /// Forgets every page, once the GPU has dropped all it held.
+    void Clear();
+
+    struct Stats {
+        u64 flushes = 0;
+        u64 invalidates = 0;
+        u64 waits = 0;
+    };
+    const Stats& GetStats() const {
+        return stats;
+    }
+
+private:
+    enum class State : u8 {
+        Clean,
+        Shared,
+        Dirty,
+    };
+
+    struct Page {
+        State state = State::Clean;
+        u64 last_read = 0;
+        u64 last_write = 0;
+    };
+
+    std::optional<u32> Index(PAddr addr) const;
+    PAddr Address(u32 index) const;
+    void SetTrapped(u32 first, u32 last, bool trapped);
+    void Wait(u64 seq);
+    template <typename F>
+    void ForEachPage(PAddr addr, u32 size, F&& f);
+
+    Memory::MemorySystem& memory;
+    GpuQueue& queue;
+    std::vector<Page> pages;
+    std::vector<Pica::MemoryRange> merged;
+    Stats stats;
+};
+
+} // namespace VideoCore
