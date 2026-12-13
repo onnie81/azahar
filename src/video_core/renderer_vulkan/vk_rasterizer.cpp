@@ -356,15 +356,15 @@ void RasterizerVulkan::SetupVertexArray() {
         u32 data_size = loader.byte_count * vertex_num;
         res_cache.FlushRegion(data_addr, data_size);
 
-        const MemoryRef src_ref = memory.GetPhysicalRef(data_addr);
+        const std::span<u8> src = memory.GetPhysicalSpan(data_addr);
         const u8* copied = Pica::CopiedStream(data_addr, data_size);
-        if (!copied && src_ref.GetSize() < data_size) {
+        if (!copied && src.size() < data_size) {
             LOG_ERROR(Render_Vulkan,
                       "Vertex buffer size {} exceeds available space {} at address {:#016X}",
-                      data_size, src_ref.GetSize(), data_addr);
+                      data_size, src.size(), data_addr);
         }
 
-        const u8* src_ptr = copied ? copied : src_ref.GetPtr();
+        const u8* src_ptr = copied ? copied : src.data();
         u8* dst_ptr = array_ptr + buffer_offset;
 
         // Align stride up if required by Vulkan implementation.
