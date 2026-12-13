@@ -803,10 +803,11 @@ void GPU::VBlankCallback(std::uintptr_t user_data, s64 cycles_late) {
         LOG_INFO(HW_GPU,
                  "GPU stats, 60 frames: guest waits {} ({} us), host busy {} us idle {} us, {} "
                  "items, tracker flushes {} invalidates {} waits {} traps {} pages {} reads {} "
-                 "writes {}",
+                 "writes {} released {}",
                  queue.guest_waits, queue.guest_wait_us, queue.host_busy_us, queue.host_idle_us,
                  queue.items, tracker.flushes, tracker.invalidates, tracker.waits, tracker.traps,
-                 tracker.trapped_pages, tracker.guest_reads, tracker.guest_writes);
+                 tracker.trapped_pages, tracker.guest_reads, tracker.guest_writes,
+                 tracker.released);
     }
     if (impl->queue.Mode() == GpuMode::Deferred) {
         impl->queue.Drain();
