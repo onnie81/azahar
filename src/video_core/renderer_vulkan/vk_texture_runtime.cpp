@@ -532,32 +532,46 @@ bool TextureRuntime::Reinterpret(Surface& source, Surface& dest,
     return false;
 }
 
+namespace {
+
+struct GuestRows {
+    u32 first_row;
+    u32 rows;
+};
+
+// The host rows of a tiled 32-bit surface that hold the guest words [start, end).
+GuestRows RowsOf(const Surface& surface, PAddr start, PAddr end) {
+    const u32 tile_row = surface.width * 8 * 4;
+    const u32 first_tile_row = (start - surface.addr) / tile_row;
+    const u32 end_tile_row = (end - surface.addr + tile_row - 1) / tile_row;
+    return {surface.height - end_tile_row * 8, (end_tile_row - first_tile_row) * 8};
+}
+
+} // Anonymous namespace
+
 bool TextureRuntime::CanCopyGuestWords(const Surface& source, const Surface& dest, PAddr start,
                                        PAddr end) const {
-    const auto in_level0 = [&](const Surface& surface) {
-        return start >= surface.addr && end <= surface.addr + surface.width * surface.height * 4 &&
-               surface.is_tiled && surface.width == surface.stride && surface.res_scale == 1 &&
+    const auto supported = [&](const Surface& surface) {
+        const bool format = surface.pixel_format == PixelFormat::RGBA8 ||
+                            (surface.pixel_format == PixelFormat::D24S8 &&
+                             surface.traits.native == vk::Format::eD24UnormS8Uint);
+        return format && start >= surface.addr &&
+               end <= surface.addr + surface.width * surface.height * 4 && surface.is_tiled &&
+               surface.width == surface.stride && surface.res_scale == 1 &&
                surface.sample_count == 1;
     };
-    if (source.pixel_format != PixelFormat::RGBA8 || dest.pixel_format != PixelFormat::D24S8 ||
-        dest.traits.native != vk::Format::eD24UnormS8Uint || start % 4 != 0 || end % 4 != 0 ||
-        start >= end || !in_level0(source) || !in_level0(dest)) {
-        return false;
-    }
-    return true;
+    return start % 4 == 0 && end % 4 == 0 && start < end && supported(source) &&
+           supported(dest) && source.Image() != dest.Image();
 }
 
 void TextureRuntime::CopyGuestWords(Surface& source, Surface& dest, PAddr start, PAddr end) {
-    const u32 tile_row = dest.width * 8 * 4;
-    const u32 first_tile_row = (start - dest.addr) / tile_row;
-    const u32 end_tile_row = (end - dest.addr + tile_row - 1) / tile_row;
-    const u32 rows = (end_tile_row - first_tile_row) * 8;
-    const u32 texels = dest.width * rows;
-    const u32 size = texels * 4 + Common::AlignUp(texels, 4u);
+    const GuestRows src = RowsOf(source, start, end);
+    const GuestRows dst = RowsOf(dest, start, end);
+    const GuestWordsCopy copy{start, end, src.first_row, src.rows, dst.first_row, dst.rows};
+    const u32 size = BlitHelper::GuestWordsStaging(copy, source.width, dest.width);
     const auto staging = FindStaging(size, false);
-    blit_helper.GuestWordsToDepthStencil(source, dest, download_buffer.Handle(),
-                                         static_cast<u32>(staging.offset),
-                                         {start, end, dest.height - end_tile_row * 8, rows});
+    blit_helper.GuestWords(source, dest, download_buffer.Handle(),
+                           static_cast<u32>(staging.offset), copy);
     download_buffer.Commit(size);
 }
 
