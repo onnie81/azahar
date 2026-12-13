@@ -50,10 +50,10 @@ bool SpinFor(std::chrono::microseconds limit, F&& ready) {
 
 GpuQueue::GpuQueue(GpuMode mode_, Runner runner_)
     : mode{mode_}, runner{std::move(runner_)}, host_thread{std::this_thread::get_id()} {
+    // Waking a sleeping thread is slow on some virtual machines; there AZAHAR_GPU_SPIN_US=2000
+    // helped. On the devices measured, spinning gained nothing.
     if (const char* us = std::getenv("AZAHAR_GPU_SPIN_US")) {
         spin = std::chrono::microseconds{std::strtoul(us, nullptr, 10)};
-    } else {
-        spin = std::chrono::microseconds{200};
     }
 }
 
