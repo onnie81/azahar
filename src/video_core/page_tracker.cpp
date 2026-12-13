@@ -32,6 +32,19 @@ constexpr std::array<Region, 3> regions{{
 constexpr u32 TotalPages =
     (Memory::FCRAM_N3DS_SIZE + Memory::VRAM_SIZE + Memory::N3DS_EXTRA_RAM_SIZE) / PageSize;
 
+constexpr u32 BlockSize = PageSize / 64;
+
+// The 64-byte blocks [begin, end) of a page touches.
+u64 Blocks(u16 begin, u16 end) {
+    if (begin >= end) {
+        return 0;
+    }
+    const u32 first = begin / BlockSize;
+    const u32 last = (end - 1) / BlockSize;
+    const u64 upto = last == 63 ? ~u64{0} : (u64{1} << (last + 1)) - 1;
+    return upto & ~((u64{1} << first) - 1);
+}
+
 // Sorts ranges and joins those that overlap or touch.
 void Merge(const std::vector<Pica::MemoryRange>& ranges, std::vector<Pica::MemoryRange>& out) {
     out.assign(ranges.begin(), ranges.end());
@@ -85,6 +98,16 @@ std::pair<u16, u16> PageTracker::BytesInPage(u32 index, PAddr addr, u32 size) co
     return {static_cast<u16>(begin - page), static_cast<u16>(end - page)};
 }
 
+bool PageTracker::WrittenBytes(u32 index, PAddr addr, u32 size) const {
+    const Page& page = pages[index];
+    if (page.state != State::Dirty) {
+        return false;
+    }
+    const auto [begin, end] = BytesInPage(index, addr, size);
+    return begin < page.dirty_end && page.dirty_begin < end &&
+           (page.dirty_blocks & Blocks(begin, end)) != 0;
+}
+
 template <typename F>
 void PageTracker::ForEachPage(PAddr addr, u32 size, F&& f) {
     if (size == 0) {
@@ -125,9 +148,11 @@ void PageTracker::Queued(const Pica::Footprint& footprint, u64 seq) {
                     page.last_write = seq;
                     const auto [begin, end] = BytesInPage(index, range.addr, range.size);
                     if (page.state != State::Dirty) {
+                        page.dirty_blocks = Blocks(begin, end);
                         page.dirty_begin = begin;
                         page.dirty_end = end;
                     } else {
+                        page.dirty_blocks |= Blocks(begin, end);
                         page.dirty_begin = std::min(page.dirty_begin, begin);
                         page.dirty_end = std::max(page.dirty_end, end);
                     }
@@ -162,12 +187,7 @@ void PageTracker::GuestRead(PAddr addr, u32 size) {
     std::optional<u32> first;
     u32 last = 0;
     ForEachPage(addr, size, [&](u32 index) {
-        const Page& page = pages[index];
-        if (page.state != State::Dirty) {
-            return;
-        }
-        const auto [begin, end] = BytesInPage(index, addr, size);
-        if (begin < page.dirty_end && page.dirty_begin < end) {
+        if (WrittenBytes(index, addr, size)) {
             if (!first) {
                 first = index;
             }
@@ -189,14 +209,7 @@ void PageTracker::GuestRead(PAddr addr, u32 size) {
 
 bool PageTracker::HasDirty(PAddr addr, u32 size) {
     bool dirty = false;
-    ForEachPage(addr, size, [&](u32 index) {
-        const Page& page = pages[index];
-        if (page.state != State::Dirty) {
-            return;
-        }
-        const auto [begin, end] = BytesInPage(index, addr, size);
-        dirty |= begin < page.dirty_end && page.dirty_begin < end;
-    });
+    ForEachPage(addr, size, [&](u32 index) { dirty |= WrittenBytes(index, addr, size); });
     return dirty;
 }
 
@@ -205,6 +218,7 @@ void PageTracker::GuestWrite(PAddr addr, u32 size) {
     std::optional<u32> first;
     u32 last = 0;
     bool dirty = false;
+    bool beside = false;
     u64 last_reader = 0;
     ForEachPage(addr, size, [&](u32 index) {
         const Page& page = pages[index];
@@ -215,10 +229,23 @@ void PageTracker::GuestWrite(PAddr addr, u32 size) {
             first = index;
         }
         last = index;
-        dirty |= page.state == State::Dirty;
+        dirty |= WrittenBytes(index, addr, size);
+        beside |= page.state == State::Dirty;
         last_reader = std::max(last_reader, page.last_read);
     });
     if (!first) {
+        return;
+    }
+    if (beside && !dirty) {
+        // The GPU's bytes in these pages are not in memory yet, so only the bytes written change.
+        stats.writes_beside++;
+        if (copies != nullptr && last_reader > queue.Completed()) {
+            const u64 seq = queue.Push(Work::Invalidate{addr, size});
+            copies->Add(addr, {memory.GetPhysicalPointer(addr), size}, seq);
+        } else {
+            Wait(last_reader);
+            queue.Push(Work::Invalidate{addr, size});
+        }
         return;
     }
     const PAddr start = Address(*first);
