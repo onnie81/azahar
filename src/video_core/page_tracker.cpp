@@ -4,7 +4,6 @@
 
 #include <algorithm>
 #include <array>
-#include "common/logging/log.h"
 #include "core/memory.h"
 #include "video_core/gpu_queue.h"
 #include "video_core/page_tracker.h"
@@ -179,10 +178,6 @@ void PageTracker::GuestRead(PAddr addr, u32 size) {
     }
     // The flush runs after all work queued before it, the page's writers included.
     stats.flushes++;
-    if (trace) {
-        LOG_INFO(HW_GPU, "trace flush read {:08X}+{:X} page {:08X} writer {} completed {}", addr,
-                 size, Address(*first), pages[*first].last_write, queue.Completed());
-    }
     Wait(queue.Push(Work::Flush{Address(*first), (last - *first + 1) * PageSize, false}));
     for (u32 index = *first; index <= last; ++index) {
         if (pages[index].state == State::Dirty) {
@@ -219,16 +214,8 @@ void PageTracker::GuestWrite(PAddr addr, u32 size) {
     if (dirty) {
         // Keeps the GPU's data around the bytes the guest writes, and covers every queued reader.
         stats.flushes++;
-        if (trace) {
-            LOG_INFO(HW_GPU, "trace flush write {:08X}+{:X} reader {} completed {}", addr, size,
-                     last_reader, queue.Completed());
-        }
         Wait(queue.Push(Work::Flush{start, length, true}));
     } else {
-        if (trace && last_reader > queue.Completed()) {
-            LOG_INFO(HW_GPU, "trace wait write {:08X}+{:X} shared {} reader {} completed {}", addr,
-                     size, shared, last_reader, queue.Completed());
-        }
         Wait(last_reader);
         if (shared) {
             stats.invalidates++;
