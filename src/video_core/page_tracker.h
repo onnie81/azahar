@@ -5,6 +5,7 @@
 #pragma once
 
 #include <optional>
+#include <utility>
 #include <vector>
 #include "common/common_types.h"
 #include "video_core/pica/front_end.h"
@@ -24,7 +25,7 @@ class GpuQueue;
  * newer data. Pages that are not Clean trap guest accesses, which come here before they reach
  * memory:
  *
- *   guest read of a Dirty page:     wait for its last writer, flush it, Shared
+ *   guest read of a Dirty page's written bytes: wait for its last writer, flush it, Shared
  *   guest write of a Streamed page: wait for its last reader, Clean
  *   guest write of a Shared page:   wait for its last reader, invalidate it, Clean
  *   guest write of a Dirty page:    wait for its last reader and writer, flush and invalidate, Clean
@@ -79,10 +80,15 @@ private:
         State state = State::Clean;
         u64 last_read = 0;
         u64 last_write = 0;
+        // The bytes of a Dirty page the GPU may have written, [dirty_begin, dirty_end).
+        u16 dirty_begin = 0;
+        u16 dirty_end = 0;
     };
 
     std::optional<u32> Index(PAddr addr) const;
     PAddr Address(u32 index) const;
+    /// The bytes of [addr, addr + size) in the page, as offsets in it.
+    std::pair<u16, u16> BytesInPage(u32 index, PAddr addr, u32 size) const;
     void SetTrapped(u32 first, u32 last, bool trapped);
     void ReleaseStreams(u64 completed);
     void Wait(u64 seq);
