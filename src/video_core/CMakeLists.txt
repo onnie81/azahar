@@ -30,6 +30,8 @@ add_library(video_core STATIC EXCLUDE_FROM_ALL
     pica/dirty_regs.h
     pica/front_end.cpp
     pica/front_end.h
+    pica/stream_copy.cpp
+    pica/stream_copy.h
     pica/geometry_pipeline.cpp
     pica/geometry_pipeline.h
     pica/pica_core.cpp

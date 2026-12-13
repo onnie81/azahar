@@ -113,8 +113,6 @@ void PageTracker::Wait(u64 seq) {
 }
 
 void PageTracker::Queued(const Pica::Footprint& footprint, u64 seq) {
-    const u64 completed = queue.Completed();
-    ReleaseStreams(completed);
     const auto mark = [this, seq](const std::vector<Pica::MemoryRange>& ranges, State state) {
         Merge(ranges, merged);
         for (const auto& range : merged) {
@@ -137,9 +135,6 @@ void PageTracker::Queued(const Pica::Footprint& footprint, u64 seq) {
                     page.last_read = std::max(page.last_read, seq);
                 }
                 if (page.state < state) {
-                    if (newly_trapped && state == State::Streamed) {
-                        streamed.push_back(index);
-                    }
                     page.state = state;
                 }
                 if (newly_trapped) {
@@ -158,47 +153,8 @@ void PageTracker::Queued(const Pica::Footprint& footprint, u64 seq) {
             }
         }
     };
-    // Work that already ran reads nothing more of its streams.
-    if (seq > completed) {
-        mark(footprint.streams, State::Streamed);
-    }
     mark(footprint.reads, State::Shared);
     mark(footprint.writes, State::Dirty);
-}
-
-void PageTracker::ReleaseStreams(u64 completed) {
-    if (streamed.empty()) {
-        return;
-    }
-    std::sort(streamed.begin(), streamed.end());
-    streamed.erase(std::unique(streamed.begin(), streamed.end()), streamed.end());
-    std::size_t kept = 0;
-    std::optional<u32> run_first;
-    u32 run_last = 0;
-    for (const u32 index : streamed) {
-        Page& page = pages[index];
-        if (page.state != State::Streamed) {
-            continue;
-        }
-        if (page.last_read > completed) {
-            streamed[kept++] = index;
-            continue;
-        }
-        stats.released++;
-        page.state = State::Clean;
-        if (run_first && run_last + 1 != index) {
-            SetTrapped(*run_first, run_last, false);
-            run_first.reset();
-        }
-        if (!run_first) {
-            run_first = index;
-        }
-        run_last = index;
-    }
-    if (run_first) {
-        SetTrapped(*run_first, run_last, false);
-    }
-    streamed.resize(kept);
 }
 
 void PageTracker::GuestRead(PAddr addr, u32 size) {
@@ -302,7 +258,6 @@ void PageTracker::GuestWrite(PAddr addr, u32 size) {
 }
 
 void PageTracker::Clear() {
-    streamed.clear();
     std::optional<u32> run_first;
     u32 run_last = 0;
     for (u32 index = 0; index < TotalPages; ++index) {

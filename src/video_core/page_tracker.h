@@ -20,17 +20,15 @@ class GpuQueue;
 
 /**
  * Which guest pages the GPU holds a copy of, and what the guest must wait for before touching
- * them. A page is Clean when the GPU holds nothing of it, Streamed when queued work still reads
- * it but keeps nothing, Shared when the GPU's copy equals memory, and Dirty when the GPU may hold
- * newer data. Pages that are not Clean trap guest accesses, which come here before they reach
- * memory:
+ * them. A page is Clean when the GPU holds nothing of it, Shared when the GPU's copy equals
+ * memory, and Dirty when the GPU may hold newer data. Pages that are not Clean trap guest
+ * accesses, which come here before they reach memory:
  *
  *   guest read of a Dirty page's written bytes: wait for its last writer, flush it, Shared
- *   guest write of a Streamed page: wait for its last reader, Clean
  *   guest write of a Shared page:   wait for its last reader, invalidate it, Clean
  *   guest write of a Dirty page:    wait for its last reader and writer, flush and invalidate, Clean
  *
- * Streamed pages whose readers are done go back to Clean when more work is queued.
+ * Vertex and index arrays are not tracked: work that does not run at once reads a copy of them.
  *
  * So the guest never reads data the GPU has not finished, and queued GPU work never sees data
  * the guest changed after queueing it. It lives on the guest thread; the host never touches it.
@@ -60,7 +58,6 @@ public:
         u64 trapped_pages = 0;
         u64 guest_reads = 0;
         u64 guest_writes = 0;
-        u64 released = 0;
     };
     const Stats& GetStats() const {
         return stats;
@@ -71,7 +68,6 @@ public:
 private:
     enum class State : u8 {
         Clean,
-        Streamed,
         Shared,
         Dirty,
     };
@@ -90,7 +86,6 @@ private:
     /// The bytes of [addr, addr + size) in the page, as offsets in it.
     std::pair<u16, u16> BytesInPage(u32 index, PAddr addr, u32 size) const;
     void SetTrapped(u32 first, u32 last, bool trapped);
-    void ReleaseStreams(u64 completed);
     void Wait(u64 seq);
     template <typename F>
     void ForEachPage(PAddr addr, u32 size, F&& f);
@@ -99,7 +94,6 @@ private:
     GpuQueue& queue;
     std::vector<Page> pages;
     std::vector<Pica::MemoryRange> merged;
-    std::vector<u32> streamed;
     Stats stats;
 };
 
