@@ -45,6 +45,14 @@ struct RelayoutInfo {
     std::array<u32, 3> src_end;
 };
 
+/// A run of guest memory words, and the rows of the destination surface they fall in.
+struct GuestWordsCopy {
+    u32 start;
+    u32 end;
+    u32 first_row;
+    u32 rows;
+};
+
 class BlitHelper {
     friend class TextureRuntime;
 
@@ -67,6 +75,10 @@ public:
     void Relayout(vk::Buffer source, vk::Buffer upload, vk::DeviceSize memory_offset,
                   vk::DeviceSize memory_size, vk::DeviceSize dest_offset, vk::DeviceSize dest_size,
                   const RelayoutInfo& info);
+    /// Writes the guest words an RGBA8 surface holds into a D24S8 surface, through a staging
+    /// copy of the destination rows at buffer_offset.
+    void GuestWordsToDepthStencil(Surface& source, Surface& dest, vk::Buffer buffer,
+                                  u32 buffer_offset, const GuestWordsCopy& copy);
 
     void ResolveTexture(Surface& surface);
 
@@ -157,6 +169,10 @@ private:
     vk::Pipeline depth_blit_pipeline;
     vk::Sampler linear_sampler;
     vk::Sampler nearest_sampler;
+
+    vk::PipelineLayout guest_words_pipeline_layout;
+    vk::ShaderModule guest_words_comp;
+    vk::Pipeline guest_words_pipeline;
 
     /// Cache of texture filter pipelines (keyed by shader+layout+format hash)
     std::unordered_map<std::uint64_t, vk::Pipeline> filter_pipeline_cache;
