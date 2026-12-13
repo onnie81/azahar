@@ -88,7 +88,9 @@ const std::vector<InputKey>& SnapshotKeys() {
 }
 
 std::mutex input_mutex;
-std::vector<int16_t> input_snapshot;
+// The host takes the input of the next frame while the guest may still finish the frame before.
+std::vector<int16_t> next_input;
+std::vector<int16_t> frame_input;
 
 std::mutex audio_mutex;
 bool audio_buffered = false;
@@ -98,7 +100,7 @@ std::vector<int16_t> audio_buffer;
 
 int16_t GuestInput(unsigned port, unsigned device, unsigned index, unsigned id) {
     std::unique_lock lock{input_mutex};
-    if (input_snapshot.empty()) {
+    if (frame_input.empty()) {
         lock.unlock();
         return CheckInput(port, device, index, id);
     }
@@ -106,7 +108,7 @@ int16_t GuestInput(unsigned port, unsigned device, unsigned index, unsigned id) 
     for (std::size_t i = 0; i < keys.size(); ++i) {
         const InputKey& key = keys[i];
         if (key.port == port && key.device == device && key.index == index && key.id == id) {
-            return input_snapshot[i];
+            return frame_input[i];
         }
     }
     return 0;
@@ -119,7 +121,12 @@ void SnapshotInput() {
         values[i] = CheckInput(keys[i].port, keys[i].device, keys[i].index, keys[i].id);
     }
     std::scoped_lock lock{input_mutex};
-    input_snapshot = std::move(values);
+    next_input = std::move(values);
+}
+
+void BeginGuestFrame() {
+    std::scoped_lock lock{input_mutex};
+    frame_input = next_input;
 }
 
 void SetAudioBuffered(bool buffered) {
