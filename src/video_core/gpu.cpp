@@ -175,9 +175,16 @@ Pica::Footprint TransferFootprint(const Pica::DisplayTransferConfig& config) {
         footprint.AddRead(config.GetPhysicalInputAddress(),
                           config.input_width * config.input_height *
                               Pica::BytesPerPixel(config.input_format));
-        footprint.AddWrite(config.GetPhysicalOutputAddress(),
-                           config.output_width * config.output_height *
-                               Pica::BytesPerPixel(config.output_format));
+        // A scaled transfer writes a half or a quarter of the output size, and a flipped one with
+        // cropped input lines starts further on, as the software blitter writes them.
+        const u32 bpp = Pica::BytesPerPixel(config.output_format);
+        const u32 width = config.output_width >> (config.scaling != config.NoScale ? 1 : 0);
+        const u32 height = config.output_height >> (config.scaling == config.ScaleXY ? 1 : 0);
+        const u32 skew = config.flip_vertically && config.crop_input_lines
+                             ? (config.input_width - config.output_width) *
+                                   (config.output_height - 1) * bpp
+                             : 0;
+        footprint.AddWrite(config.GetPhysicalOutputAddress(), skew + width * height * bpp);
     }
     return footprint;
 }
