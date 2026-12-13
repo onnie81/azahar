@@ -172,6 +172,10 @@ private:
     /// Visible duration for the frame prior to previous_frame_length
     Clock::duration previous_previous_frame_length = Clock::duration::zero();
 
+    /// The HLE times are measured once someone reads the stats, as reading the clock around every
+    /// SVC is costly on some devices
+    std::atomic<bool> time_hle{false};
+    bool hle_timed = false;
     Clock::time_point start_svc_time = reset_point;
     Clock::duration accumulated_svc_time = Clock::duration::zero();
 
