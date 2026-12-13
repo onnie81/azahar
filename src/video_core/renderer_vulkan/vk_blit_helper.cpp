@@ -6,6 +6,7 @@
 #include <optional>
 #include <fmt/format.h>
 
+#include "common/alignment.h"
 #include "common/hash.h"
 #include "common/settings.h"
 #include "common/vector_math.h"
@@ -23,6 +24,7 @@
 #include "video_core/host_shaders/full_screen_triangle_vert.h"
 #include "video_core/host_shaders/vulkan_blit_depth_stencil_frag.h"
 #include "video_core/host_shaders/vulkan_depth_to_buffer_comp.h"
+#include "video_core/host_shaders/vulkan_guest_words_to_d24s8_comp.h"
 
 // Texture filtering shader includes
 #include "video_core/host_shaders/texture_filtering/bicubic_frag.h"
@@ -49,6 +51,26 @@ struct ComputeInfo {
     Common::Vec2i src_offset;
     Common::Vec2i dst_offset;
     Common::Vec2i src_extent;
+};
+
+struct GuestWordsInfo {
+    u32 start;
+    u32 count;
+    u32 src_addr;
+    u32 src_width;
+    u32 src_height;
+    u32 dst_addr;
+    u32 dst_width;
+    u32 dst_height;
+    u32 first_row;
+    u32 texels;
+    u32 base;
+};
+
+inline constexpr vk::PushConstantRange GUEST_WORDS_PUSH_CONSTANT_RANGE{
+    .stageFlags = vk::ShaderStageFlagBits::eCompute,
+    .offset = 0,
+    .size = sizeof(GuestWordsInfo),
 };
 
 inline constexpr vk::PushConstantRange COMPUTE_PUSH_CONSTANT_RANGE{
@@ -389,6 +411,16 @@ BlitHelper::BlitHelper(const Instance& instance_, Scheduler& scheduler_,
         }
     }
 
+    guest_words_pipeline_layout = device.createPipelineLayout(vk::PipelineLayoutCreateInfo{
+        .setLayoutCount = 1,
+        .pSetLayouts = &compute_buffer_provider.Layout(),
+        .pushConstantRangeCount = 1,
+        .pPushConstantRanges = &GUEST_WORDS_PUSH_CONSTANT_RANGE,
+    });
+    guest_words_comp = Compile(HostShaders::VULKAN_GUEST_WORDS_TO_D24S8_COMP,
+                               vk::ShaderStageFlagBits::eCompute, device);
+    guest_words_pipeline = MakeComputePipeline(guest_words_comp, guest_words_pipeline_layout);
+
     if (instance.HasDebuggingToolAttached()) {
         SetObjectName(device, compute_pipeline_layout, "BlitHelper: compute_pipeline_layout");
         SetObjectName(device, compute_buffer_pipeline_layout,
@@ -466,6 +498,9 @@ BlitHelper::~BlitHelper() {
     device.destroyPipeline(depth_blit_pipeline);
     device.destroySampler(linear_sampler);
     device.destroySampler(nearest_sampler);
+    device.destroyPipeline(guest_words_pipeline);
+    device.destroyShaderModule(guest_words_comp);
+    device.destroyPipelineLayout(guest_words_pipeline_layout);
 }
 
 void BindBlitState(vk::CommandBuffer cmdbuf, vk::PipelineLayout layout,
@@ -817,6 +852,91 @@ bool BlitHelper::DepthToBuffer(Surface& source, vk::Buffer buffer,
                                vk::DependencyFlagBits::eByRegion, {}, {}, post_barrier);
     });
     return true;
+}
+
+void BlitHelper::GuestWordsToDepthStencil(Surface& source, Surface& dest, vk::Buffer buffer,
+                                          u32 buffer_offset, const GuestWordsCopy& copy) {
+    const u32 width = dest.width;
+    const u32 texels = width * copy.rows;
+    const u32 depth_bytes = texels * 4;
+    const u32 stencil_bytes = Common::AlignUp(texels, 4u);
+    const u32 alignment = static_cast<u32>(instance.StorageMinAlignment());
+    const u32 binding_offset = Common::AlignDown(buffer_offset, alignment);
+
+    const auto descriptor_set = compute_buffer_provider.Commit();
+    update_queue.AddImageSampler(descriptor_set, 0, 0, source.ImageView(), nearest_sampler,
+                                 vk::ImageLayout::eGeneral);
+    update_queue.AddImageSampler(descriptor_set, 1, 0, source.ImageView(), nearest_sampler,
+                                 vk::ImageLayout::eGeneral);
+    update_queue.AddBuffer(descriptor_set, 2, buffer, binding_offset,
+                           buffer_offset - binding_offset + depth_bytes + stencil_bytes,
+                           vk::DescriptorType::eStorageBuffer);
+
+    const auto aspect_copy = [&](vk::ImageAspectFlagBits aspect, u32 offset) {
+        return vk::BufferImageCopy{
+            .bufferOffset = offset,
+            .bufferRowLength = 0,
+            .bufferImageHeight = 0,
+            .imageSubresource{
+                .aspectMask = aspect,
+                .mipLevel = 0,
+                .baseArrayLayer = 0,
+                .layerCount = 1,
+            },
+            .imageOffset = {0, static_cast<s32>(copy.first_row), 0},
+            .imageExtent = {width, copy.rows, 1},
+        };
+    };
+    const std::array copies = {
+        aspect_copy(vk::ImageAspectFlagBits::eDepth, buffer_offset),
+        aspect_copy(vk::ImageAspectFlagBits::eStencil, buffer_offset + depth_bytes),
+    };
+    const GuestWordsInfo info = {
+        .start = copy.start,
+        .count = (copy.end - copy.start) / 4,
+        .src_addr = source.addr,
+        .src_width = source.width,
+        .src_height = source.height,
+        .dst_addr = dest.addr,
+        .dst_width = width,
+        .dst_height = dest.height,
+        .first_row = copy.first_row,
+        .texels = texels,
+        .base = (buffer_offset - binding_offset) / 4,
+    };
+
+    renderpass_cache.EndRendering();
+    scheduler.Record([this, descriptor_set, copies, info, buffer,
+                      dst_image = dest.Image()](vk::CommandBuffer cmdbuf) {
+        const auto barrier = [&](vk::PipelineStageFlags src, vk::AccessFlags src_access,
+                                 vk::PipelineStageFlags dst, vk::AccessFlags dst_access) {
+            const vk::MemoryBarrier memory_barrier{
+                .srcAccessMask = src_access,
+                .dstAccessMask = dst_access,
+            };
+            cmdbuf.pipelineBarrier(src, dst, vk::DependencyFlags{}, memory_barrier, {}, {});
+        };
+        constexpr auto all_access =
+            vk::AccessFlagBits::eMemoryRead | vk::AccessFlagBits::eMemoryWrite;
+        barrier(vk::PipelineStageFlagBits::eAllCommands, vk::AccessFlagBits::eMemoryWrite,
+                vk::PipelineStageFlagBits::eTransfer | vk::PipelineStageFlagBits::eComputeShader,
+                all_access);
+        cmdbuf.copyImageToBuffer(dst_image, vk::ImageLayout::eGeneral, buffer, copies);
+        barrier(vk::PipelineStageFlagBits::eTransfer, vk::AccessFlagBits::eTransferWrite,
+                vk::PipelineStageFlagBits::eComputeShader,
+                vk::AccessFlagBits::eShaderRead | vk::AccessFlagBits::eShaderWrite);
+        cmdbuf.bindDescriptorSets(vk::PipelineBindPoint::eCompute, guest_words_pipeline_layout, 0,
+                                  descriptor_set, {});
+        cmdbuf.bindPipeline(vk::PipelineBindPoint::eCompute, guest_words_pipeline);
+        cmdbuf.pushConstants(guest_words_pipeline_layout, vk::ShaderStageFlagBits::eCompute, 0,
+                             sizeof(GuestWordsInfo), &info);
+        cmdbuf.dispatch((info.count + 63) / 64, 1, 1);
+        barrier(vk::PipelineStageFlagBits::eComputeShader, vk::AccessFlagBits::eShaderWrite,
+                vk::PipelineStageFlagBits::eTransfer, vk::AccessFlagBits::eTransferRead);
+        cmdbuf.copyBufferToImage(buffer, dst_image, vk::ImageLayout::eGeneral, copies);
+        barrier(vk::PipelineStageFlagBits::eTransfer, vk::AccessFlagBits::eTransferWrite,
+                vk::PipelineStageFlagBits::eAllCommands, all_access);
+    });
 }
 
 void BlitHelper::ResolveTexture(Surface& surface) {

@@ -1,0 +1,60 @@
+// Copyright 2026 Citra Emulator Project / Azahar Emulator Project
+// Licensed under GPLv3 or any later version
+// Refer to the LICENSE.txt file included.
+
+#version 450 core
+
+// Writes the guest memory words an RGBA8 surface holds into a staged copy of a D24S8 surface,
+// pixel by pixel through their guest addresses, as the CPU would after a readback and upload.
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+layout(binding = 0) uniform highp sampler2D source;
+
+layout(binding = 2) buffer Staging {
+    uint words[];
+} staging;
+
+layout(push_constant, std430) uniform Info {
+    uint start;
+    uint count;
+    uint src_addr;
+    uint src_width;
+    uint src_height;
+    uint dst_addr;
+    uint dst_width;
+    uint dst_height;
+    uint first_row;
+    uint texels;
+    uint base;
+};
+
+// The pixel at a byte offset of a tiled 32-bit surface, rows counted from the start of memory.
+uvec2 TiledPixel(uint offset, uint width) {
+    const uint tile = offset >> 8;
+    const uint m = (offset >> 2) & 63u;
+    const uint tiles_per_row = width >> 3;
+    const uint x = ((tile % tiles_per_row) << 3) | (m & 1u) | ((m >> 1) & 2u) | ((m >> 2) & 4u);
+    const uint y = ((tile / tiles_per_row) << 3) | ((m >> 1) & 1u) | ((m >> 2) & 2u) | ((m >> 3) & 4u);
+    return uvec2(x, y);
+}
+
+void main() {
+    const uint i = gl_GlobalInvocationID.x;
+    if (i >= count) {
+        return;
+    }
+    const uint addr = start + i * 4u;
+
+    const uvec2 s = TiledPixel(addr - src_addr, src_width);
+    const vec4 color = texelFetch(source, ivec2(s.x, src_height - 1u - s.y), 0);
+    const uvec4 b = uvec4(round(color * 255.0));
+
+    const uvec2 d = TiledPixel(addr - dst_addr, dst_width);
+    const uint j = (dst_height - 1u - d.y - first_row) * dst_width + d.x;
+    staging.words[base + j] = b.a | (b.b << 8) | (b.g << 16);
+
+    const uint stencil_word = base + texels + (j >> 2);
+    const uint shift = (j & 3u) * 8u;
+    atomicAnd(staging.words[stencil_word], ~(0xFFu << shift));
+    atomicOr(staging.words[stencil_word], b.r << shift);
+}
