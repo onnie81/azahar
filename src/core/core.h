@@ -9,6 +9,7 @@
 #include <functional>
 #include <iosfwd>
 #include <memory>
+#include <optional>
 #include <mutex>
 #include <span>
 #include <string>
@@ -194,6 +195,18 @@ public:
     enum class Signal : u32 { None, Shutdown, Reset, Save, Load };
 
     bool SendSignal(Signal signal, u32 param = 0);
+
+    /// Leaves resets and save state loads and saves to RunDeferredSignals, for a frontend that runs
+    /// the guest on another thread than the one that owns the GPU.
+    void SetSignalsDeferred(bool deferred) {
+        signals_deferred = deferred;
+    }
+
+    /// Whether a reset or a save state load or save waits for RunDeferredSignals.
+    [[nodiscard]] bool HasDeferredSignals();
+
+    /// Runs, while the guest is stopped, what RunLoop left with deferred signals.
+    ResultStatus RunDeferredSignals();
 
     /// Request reset of the system
     void RequestReset(const std::string& chainload = "", std::optional<u8> mem_mode = {}) {
@@ -609,8 +622,12 @@ private:
     u64 title_id;
 
     std::mutex signal_mutex;
+
+    /// The signals and save state requests RunLoop acts on; with all false only a shutdown.
+    std::optional<ResultStatus> RunSignals(bool all);
     Signal current_signal;
     u32 signal_param;
+    std::atomic<bool> signals_deferred{false};
 
     std::function<bool()> mic_permission_func;
     bool mic_permission_granted = false;
