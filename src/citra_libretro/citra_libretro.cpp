@@ -134,6 +134,7 @@ private:
                     return;
                 }
                 ++frames_run;
+                idle = false;
             }
             auto& system = Core::System::GetInstance();
             const u64 presents = system.GPU().Presents();
@@ -144,8 +145,14 @@ private:
                     break;
                 }
             }
-            result = status;
-            idle = true;
+            {
+                std::scoped_lock lock{mutex};
+                result = status;
+                if (status != Core::System::ResultStatus::Success) {
+                    frames_allowed = frames_run;
+                }
+                idle = frames_allowed == frames_run;
+            }
             system.GPU().WakeHost();
         }
     }
