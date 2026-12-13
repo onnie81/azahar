@@ -125,4 +125,8 @@ private:
     u64 limited_game_frames = 0; /// Guest frame count at the last LimitFramesAheadOfGpu call
 };
 
+/// The end of a guest frame for the system: frame pacing, pending work and HID timing. It runs on
+/// the guest thread, after the frame's present is queued.
+void EndGuestFrame(Core::System& system);
+
 } // namespace VideoCore
