@@ -866,7 +866,8 @@ void PicaCore::LoadVerticesSplit(const VertexLoader& loader, PAddr base_address,
             loader.LoadVertex(base_address, first + s, block_vertices[s], block_inputs[s],
                               input_default_attributes);
         }
-        vertex_workers.Run(distinct, SplitPartVertices, [this](u32 begin, u32 end) {
+        const u32 part = distinct < SplitMinVertices ? distinct : SplitPartVertices;
+        vertex_workers.Run(distinct, part, [this](u32 begin, u32 end) {
             ShaderUnit unit;
             for (u32 s = begin; s < end; ++s) {
                 unit.LoadInput(regs.internal.vs, block_inputs[s]);
