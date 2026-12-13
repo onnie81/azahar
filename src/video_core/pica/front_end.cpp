@@ -45,12 +45,89 @@ void FrontEnd::ListWalk::Clear() {
     draws = 0;
 }
 
-FrontEnd::FrontEnd(Memory::MemorySystem& memory_) : memory{memory_} {}
+FrontEnd::FrontEnd(Memory::MemorySystem& memory_, RegsInternal& regs_)
+    : memory{memory_}, regs{regs_} {}
 
-void FrontEnd::Sync(const RegsInternal& regs_, const DelayGenerator& delay_) {
-    regs = regs_;
+void FrontEnd::Reset(const DelayGenerator& delay_) {
     delay = delay_;
     immediate_words = 0;
+}
+
+// Scans the start of the list for the viewport height and the colour buffer it renders to, and
+// whether it draws, the way PicaCore did before the front end walked lists.
+FrontEnd::RenderPropertiesGuess FrontEnd::GuessRenderProperties(PAddr addr, u32 size) const {
+    constexpr std::size_t max_iterations = 0x100;
+
+    RenderPropertiesGuess find_info{};
+    find_info.vp_height = regs.rasterizer.viewport_size_y.Value();
+    find_info.paddr = regs.framebuffer.framebuffer.color_buffer_address.Value() * 8;
+
+    const u8* head = memory.GetPhysicalPointer(addr);
+    if (head == nullptr) {
+        return find_info;
+    }
+    PicaCore::CommandList list{};
+    list.Reset(addr, head, size);
+
+    auto process_write = [this, &find_info, &list](u32 cmd_id, u32 value) {
+        switch (cmd_id) {
+        case PICA_REG_INDEX(rasterizer.viewport_size_y):
+            find_info.vp_height = value;
+            find_info.vp_heigh_found = true;
+            break;
+        case PICA_REG_INDEX(framebuffer.framebuffer.color_buffer_address):
+            find_info.paddr = value * 8;
+            find_info.paddr_found = true;
+            break;
+        case PICA_REG_INDEX(pipeline.trigger_draw):
+        case PICA_REG_INDEX(pipeline.trigger_draw_indexed):
+            find_info.has_draw = true;
+            break;
+        [[unlikely]] case PICA_REG_INDEX(pipeline.command_buffer.trigger[0]):
+        [[unlikely]] case PICA_REG_INDEX(pipeline.command_buffer.trigger[1]): {
+            const u32 index =
+                static_cast<u32>(cmd_id - PICA_REG_INDEX(pipeline.command_buffer.trigger[0]));
+            const PAddr jump = regs.pipeline.command_buffer.GetPhysicalAddress(index);
+            const u32 jump_size = regs.pipeline.command_buffer.GetSize(index);
+            const u8* jump_head = memory.GetPhysicalPointer(jump);
+            if (jump_head != nullptr) {
+                list.Reset(jump, jump_head, jump_size);
+            }
+            break;
+        }
+        default:
+            break;
+        }
+        return find_info.vp_heigh_found && find_info.paddr_found && find_info.has_draw;
+    };
+
+    std::size_t iterations = 0;
+    while (list.current_index < list.length && iterations < max_iterations) {
+        // Align read pointer to 8 bytes
+        if (list.current_index % 2 != 0) {
+            list.current_index++;
+        }
+
+        // Read the header and the value to write.
+        const u32 value = list.head[list.current_index++];
+        const CommandHeader header{list.head[list.current_index++]};
+
+        // Write to the requested PICA register.
+        if (process_write(header.cmd_id, value))
+            break;
+
+        // Write any extra paramters as well.
+        for (u32 i = 0; i < header.extra_data_length; ++i) {
+            const u32 cmd = header.cmd_id + (header.group_commands ? i + 1 : 0);
+            const u32 extra_value = list.head[list.current_index++];
+            if (process_write(cmd, extra_value))
+                break;
+        }
+
+        iterations++;
+    }
+
+    return find_info;
 }
 
 void FrontEnd::WalkList(PAddr addr, u32 size, ListWalk& walk_) {
