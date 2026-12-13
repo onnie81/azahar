@@ -9,6 +9,7 @@
 #include "common/archives.h"
 #include "common/file_util.h"
 #include "common/logging/log.h"
+#include "common/scope_exit.h"
 #include "common/scm_rev.h"
 #include "common/swap.h"
 #include "common/zstd_compression.h"
@@ -253,6 +254,8 @@ void System::LoadState(u32 slot) {
         std::ios_base::binary};
     decompressed.clear();
 
+    loading_stream = sstream.rdbuf();
+    SCOPE_EXIT({ loading_stream = nullptr; });
     iarchive ia{sstream};
     ia&* this;
 }
@@ -326,6 +329,8 @@ bool System::LoadStateBuffer(std::vector<u8> buffer) {
         std::ios_base::binary};
     decompressed.clear();
 
+    loading_stream = sstream.rdbuf();
+    SCOPE_EXIT({ loading_stream = nullptr; });
     try {
         iarchive ia{sstream};
         ia&* this;
