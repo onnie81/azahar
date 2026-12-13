@@ -187,6 +187,19 @@ void PageTracker::GuestRead(PAddr addr, u32 size) {
     }
 }
 
+bool PageTracker::HasDirty(PAddr addr, u32 size) {
+    bool dirty = false;
+    ForEachPage(addr, size, [&](u32 index) {
+        const Page& page = pages[index];
+        if (page.state != State::Dirty) {
+            return;
+        }
+        const auto [begin, end] = BytesInPage(index, addr, size);
+        dirty |= begin < page.dirty_end && page.dirty_begin < end;
+    });
+    return dirty;
+}
+
 void PageTracker::GuestWrite(PAddr addr, u32 size) {
     stats.guest_writes++;
     std::optional<u32> first;
