@@ -50,6 +50,8 @@ foreach(KEY IN ITEMS
     "shaders_fast_precision"
     "use_vsync"
     "use_limit_frames_ahead_of_gpu"
+    "gpu_thread"
+    "gpu_frames_ahead"
     "use_skip_duplicate_frames"
     "use_display_refresh_rate_detection"
     "use_shader_jit"

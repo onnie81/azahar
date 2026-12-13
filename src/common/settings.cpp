@@ -95,6 +95,8 @@ void LogSettings() {
     log_setting("Renderer_AsyncShaders", values.async_shader_compilation.GetValue());
     log_setting("Renderer_AsyncShaderInterpreter", values.async_shader_interpreter.GetValue());
     log_setting("Renderer_AsyncFragmentInterpreter", values.async_fragment_interpreter.GetValue());
+    log_setting("Renderer_GpuThread", values.gpu_thread.GetValue());
+    log_setting("Renderer_GpuFramesAhead", values.gpu_frames_ahead.GetValue());
     log_setting("Renderer_AsyncPresentation", values.async_presentation.GetValue());
     log_setting("Renderer_SpirvShaderGen", values.spirv_shader_gen.GetValue());
     log_setting("Renderer_DisableSpirvOptimizer", values.disable_spirv_optimizer.GetValue());

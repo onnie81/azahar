@@ -9,6 +9,7 @@
 #include <type_traits>
 #include "common/alignment.h"
 #include "common/archives.h"
+#include "common/settings.h"
 #include "common/hacks/hack_manager.h"
 #include "common/microprofile.h"
 #include "core/core.h"
@@ -140,15 +141,15 @@ Pica::Footprint PresentFootprint(const Pica::PicaCore::Regs& regs) {
     return footprint;
 }
 
-GpuMode ModeFromEnvironment() {
-    const char* mode = std::getenv("AZAHAR_GPU_MODE");
-    if (mode != nullptr && std::string_view{mode} == "deferred") {
-        return GpuMode::Deferred;
+// AZAHAR_GPU_MODE (off, deferred or threaded) overrides the setting, for testing.
+GpuMode ModeFromSettings() {
+    if (const char* mode = std::getenv("AZAHAR_GPU_MODE")) {
+        const std::string_view name{mode};
+        return name == "deferred"   ? GpuMode::Deferred
+               : name == "threaded" ? GpuMode::Threaded
+                                    : GpuMode::Off;
     }
-    if (mode != nullptr && std::string_view{mode} == "threaded") {
-        return GpuMode::Threaded;
-    }
-    return GpuMode::Off;
+    return Settings::values.gpu_thread.GetValue() ? GpuMode::Threaded : GpuMode::Off;
 }
 
 // The registers before the internal ones are set by the guest alone.
@@ -162,11 +163,12 @@ MICROPROFILE_DEFINE(GPU_CmdlistProcessing, "GPU", "Cmdlist Processing", MP_RGB(1
 GPU::GPU(Core::System& system, Frontend::EmuWindow& emu_window,
          Frontend::EmuWindow* secondary_window)
     : right_eye_disabler{std::make_unique<RightEyeDisabler>(*this)},
-      impl{std::make_unique<Impl>(system, emu_window, secondary_window, ModeFromEnvironment())} {
+      impl{std::make_unique<Impl>(system, emu_window, secondary_window, ModeFromSettings())} {
     impl->vblank_event = impl->timing.RegisterEvent(
         "GPU::VBlankCallback",
         [this](uintptr_t user_data, s64 cycles_late) { VBlankCallback(user_data, cycles_late); });
     impl->timing.ScheduleEvent(FRAME_TICKS, impl->vblank_event);
+    impl->frames_ahead = Settings::values.gpu_frames_ahead.GetValue();
     if (const char* ahead = std::getenv("AZAHAR_GPU_FRAMES_AHEAD")) {
         impl->frames_ahead = std::strtoul(ahead, nullptr, 10);
     }
