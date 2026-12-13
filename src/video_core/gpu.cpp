@@ -190,6 +190,7 @@ void GPU::Impl::Run(GpuWork& work) {
                     }
                     audit->Begin(item.footprint, lists);
                 }
+                const Pica::StreamCopyScope streams{&item.streams};
                 pica.ProcessCmdList(item.segments, item.skip);
                 if (audit) {
                     audit->End("command list");
@@ -711,9 +712,16 @@ void GPU::SubmitCmdList(u32 index) {
     for (const u64 delay : walk.interrupt_delays) {
         impl->signal_interrupt(Service::GSP::InterruptId::P3D, delay);
     }
-    Work::CommandList work{std::move(walk.segments), skip, {}};
+    Work::CommandList work{std::move(walk.segments), skip, {}, {}};
     if (impl->audit) {
         work.footprint = walk.footprint;
+    }
+    if (impl->queue.Mode() != GpuMode::Off) {
+        for (const auto& range : walk.footprint.streams) {
+            impl->tracker.GuestRead(range.addr, range.size);
+        }
+        work.streams.Copy(impl->memory, walk.footprint.streams);
+        impl->stream_bytes += work.streams.Size();
     }
     const u64 list_seq = impl->queue.Push(std::move(work));
     if (impl->tracker.trace) {
@@ -827,11 +835,12 @@ void GPU::VBlankCallback(std::uintptr_t user_data, s64 cycles_late) {
         LOG_INFO(HW_GPU,
                  "GPU stats, 60 frames: guest waits {} ({} us), host busy {} us idle {} us, {} "
                  "items, tracker flushes {} invalidates {} waits {} traps {} pages {} reads {} "
-                 "writes {} released {}",
+                 "writes {} streams copied {} KiB",
                  queue.guest_waits, queue.guest_wait_us, queue.host_busy_us, queue.host_idle_us,
                  queue.items, tracker.flushes, tracker.invalidates, tracker.waits, tracker.traps,
                  tracker.trapped_pages, tracker.guest_reads, tracker.guest_writes,
-                 tracker.released);
+                 impl->stream_bytes >> 10);
+        impl->stream_bytes = 0;
         LOG_INFO(HW_GPU, "GPU host us: list {} fill {} transfer {} present {} flush {} invalidate {} call {}",
                  queue.kind_us[0], queue.kind_us[1], queue.kind_us[2], queue.kind_us[3],
                  queue.kind_us[4], queue.kind_us[5], queue.kind_us[6]);

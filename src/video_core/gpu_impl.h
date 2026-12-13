@@ -48,6 +48,7 @@ struct GPU::Impl {
     PageTracker tracker;
     std::unique_ptr<GpuAccessAudit> audit;
     u64 presents = 0;
+    u64 stream_bytes = 0;
 
     explicit Impl(Core::System& system, Frontend::EmuWindow& emu_window,
                   Frontend::EmuWindow* secondary_window, GpuMode mode)

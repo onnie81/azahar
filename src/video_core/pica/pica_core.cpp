@@ -9,6 +9,7 @@
 #include "common/settings.h"
 #include "core/core.h"
 #include "core/memory.h"
+#include "video_core/pica/stream_copy.h"
 #include "video_core/debug_utils/debug_utils.h"
 #include "video_core/pica/command_walker.h"
 #include "video_core/pica/pica_core.h"
@@ -723,7 +724,9 @@ void PicaCore::LoadVertices(bool is_indexed) {
 
     // Locate index buffer.
     const auto& index_info = pipeline.index_array;
-    const u8* index_address_8 = memory.GetPhysicalPointer(base_address + index_info.offset);
+    const u8* index_address_8 =
+        StreamPointer(memory, base_address + index_info.offset,
+                      pipeline.num_vertices * (index_info.format != 0 ? 2 : 1));
     if (index_address_8 == nullptr) {
         // Mario & Luigi: Superstar Saga sets an invalid base address
         // for the vertex attributes. Return early if that is the case.
