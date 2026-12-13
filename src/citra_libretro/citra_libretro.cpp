@@ -100,12 +100,24 @@ public:
             idle = false;
         }
         start.notify_all();
+        const u64 presented = system.GPU().HostPresents();
+        static const bool trace = std::getenv("AZAHAR_TRACE_FRAMES") != nullptr;
+        if (trace) {
+            std::fprintf(stderr, "[frames] run: submitted %d allowed %llu run %llu idle %d host %llu\n",
+                         window.FrameSubmitted(), static_cast<unsigned long long>(frames_allowed),
+                         static_cast<unsigned long long>(frames_run_seen.load()), idle.load(),
+                         static_cast<unsigned long long>(presented));
+        }
         system.GPU().RunHost(
-            [this, &window] {
-                return window.FrameSubmitted() ||
+            [this, &system, presented] {
+                return system.GPU().HostPresents() > presented ||
                        (idle && result != Core::System::ResultStatus::Success);
             },
             false);
+        if (trace) {
+            std::fprintf(stderr, "[frames] done: submitted %d host %llu\n", window.FrameSubmitted(),
+                         static_cast<unsigned long long>(system.GPU().HostPresents()));
+        }
         LibRetro::FlushAudio();
         return idle ? result.load() : Core::System::ResultStatus::Success;
     }
@@ -134,6 +146,7 @@ private:
                     return;
                 }
                 ++frames_run;
+                frames_run_seen = frames_run;
                 idle = false;
             }
             auto& system = Core::System::GetInstance();
@@ -164,6 +177,7 @@ private:
     bool primed = false;
     u64 frames_ahead = 0;
     u64 frames_allowed = 0;
+    std::atomic<u64> frames_run_seen = 0;
     std::atomic<bool> idle = true;
     std::atomic<Core::System::ResultStatus> result = Core::System::ResultStatus::Success;
 };
@@ -415,6 +429,10 @@ void retro_run() {
         }
     }
 
+    if (emu_instance->guest && std::getenv("AZAHAR_TRACE_FRAMES")) {
+        std::fprintf(stderr, "[frames] retro_run: submitted %d\n",
+                     emu_instance->emu_window->FrameSubmitted());
+    }
     while (!emu_instance->emu_window->HasSubmittedFrame()) {
         auto result = emu_instance->guest ? emu_instance->guest->RunFrame(*emu_instance->emu_window)
                                           : Core::System::GetInstance().RunLoop();
