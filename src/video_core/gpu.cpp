@@ -820,6 +820,9 @@ void GPU::VBlankCallback(std::uintptr_t user_data, s64 cycles_late) {
                  queue.items, tracker.flushes, tracker.invalidates, tracker.waits, tracker.traps,
                  tracker.trapped_pages, tracker.guest_reads, tracker.guest_writes,
                  tracker.released);
+        LOG_INFO(HW_GPU, "GPU host us: list {} fill {} transfer {} present {} flush {} invalidate {} call {}",
+                 queue.kind_us[0], queue.kind_us[1], queue.kind_us[2], queue.kind_us[3],
+                 queue.kind_us[4], queue.kind_us[5], queue.kind_us[6]);
     }
     if (impl->queue.Mode() == GpuMode::Deferred) {
         impl->queue.Drain();
