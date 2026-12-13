@@ -55,6 +55,7 @@ GpuQueue::GpuQueue(GpuMode mode_, Runner runner_)
     if (const char* us = std::getenv("AZAHAR_GPU_SPIN_US")) {
         spin = std::chrono::microseconds{std::strtoul(us, nullptr, 10)};
     }
+    measure = std::getenv("AZAHAR_GPU_STATS") != nullptr;
 }
 
 GpuQueue::~GpuQueue() = default;
@@ -67,13 +68,17 @@ u64 GpuQueue::Push(GpuWork&& work) {
     }
     if (mode == GpuMode::Off) {
         const u64 seq = ++queued;
-        const auto start = std::chrono::steady_clock::now();
-        runner(work);
-        const u64 busy = std::chrono::duration_cast<std::chrono::microseconds>(
-                             std::chrono::steady_clock::now() - start)
-                             .count();
-        stats.host_busy_us += busy;
-        stats.kind_us[work.index()] += busy;
+        if (measure) {
+            const auto start = std::chrono::steady_clock::now();
+            runner(work);
+            const u64 busy = std::chrono::duration_cast<std::chrono::microseconds>(
+                                 std::chrono::steady_clock::now() - start)
+                                 .count();
+            stats.host_busy_us += busy;
+            stats.kind_us[work.index()] += busy;
+        } else {
+            runner(work);
+        }
         stats.items++;
         completed = seq;
         return seq;
@@ -130,11 +135,13 @@ void GpuQueue::RunUntil(u64 seq) {
         GpuWork work = std::move(pending.front());
         pending.pop_front();
         lock.unlock();
-        const auto start = std::chrono::steady_clock::now();
+        const auto start =
+            measure ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
         runner(work);
-        const u64 busy = std::chrono::duration_cast<std::chrono::microseconds>(
-                             std::chrono::steady_clock::now() - start)
-                             .count();
+        const u64 busy = measure ? std::chrono::duration_cast<std::chrono::microseconds>(
+                                       std::chrono::steady_clock::now() - start)
+                                       .count()
+                                 : 0;
         lock.lock();
         stats.host_busy_us += busy;
         stats.kind_us[work.index()] += busy;
@@ -152,8 +159,9 @@ void GpuQueue::RunHost(const std::function<bool()>& done, bool drain) {
     const auto us = [](Clock::duration d) {
         return static_cast<u64>(std::chrono::duration_cast<std::chrono::microseconds>(d).count());
     };
+    const auto now = [this] { return measure ? Clock::now() : Clock::time_point{}; };
     for (;;) {
-        const auto idle_start = Clock::now();
+        const auto idle_start = now();
         if (pending.empty() && !done()) {
             const u64 taken = completed.load(std::memory_order_relaxed);
             lock.unlock();
@@ -161,16 +169,16 @@ void GpuQueue::RunHost(const std::function<bool()>& done, bool drain) {
             lock.lock();
         }
         changed.wait(lock, [&] { return !pending.empty() || done(); });
-        stats.host_idle_us += us(Clock::now() - idle_start);
+        stats.host_idle_us += us(now() - idle_start);
         if (done() && (!drain || pending.empty())) {
             return;
         }
         GpuWork work = std::move(pending.front());
         pending.pop_front();
         lock.unlock();
-        const auto busy_start = Clock::now();
+        const auto busy_start = now();
         runner(work);
-        const auto busy = us(Clock::now() - busy_start);
+        const auto busy = us(now() - busy_start);
         lock.lock();
         stats.host_busy_us += busy;
         stats.kind_us[work.index()] += busy;

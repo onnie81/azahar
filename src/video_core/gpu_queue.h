@@ -144,6 +144,7 @@ private:
     std::atomic<u64> completed = 0;
     std::atomic<u64> pushed = 0;
     std::chrono::microseconds spin{};
+    bool measure = false;
 
     mutable std::mutex mutex;
     std::condition_variable changed;
