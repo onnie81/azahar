@@ -784,6 +784,9 @@ void PicaCore::LoadVertices(bool is_indexed) {
             }
         }
 
+        const bool sample = (index & 31) == 0;
+        const auto vs_start = sample ? std::chrono::steady_clock::now()
+                                     : std::chrono::steady_clock::time_point{};
         if (!vertex_cache_hit) {
             // Initialize data for the current vertex
             AttributeBuffer input;
@@ -809,8 +812,20 @@ void PicaCore::LoadVertices(bool is_indexed) {
             }
         }
 
+        const auto gs_start = sample ? std::chrono::steady_clock::now()
+                                     : std::chrono::steady_clock::time_point{};
         // Send to geometry pipeline
         geometry_pipeline.SubmitVertex(vs_output);
+        if (sample) {
+            const auto end = std::chrono::steady_clock::now();
+            sampled_vs_ns.fetch_add(
+                std::chrono::duration_cast<std::chrono::nanoseconds>(gs_start - vs_start).count() *
+                    32,
+                std::memory_order_relaxed);
+            sampled_gs_ns.fetch_add(
+                std::chrono::duration_cast<std::chrono::nanoseconds>(end - gs_start).count() * 32,
+                std::memory_order_relaxed);
+        }
     }
 }
 
