@@ -27,7 +27,8 @@ using namespace DebugUtils;
 PicaCore::PicaCore(Memory::MemorySystem& memory_, std::shared_ptr<DebugContext> debug_context_)
     : memory{memory_}, debug_context{std::move(debug_context_)},
       geometry_pipeline{regs.internal, gs_unit, gs_setup},
-      shader_engine{CreateEngine(Settings::values.use_shader_jit.GetValue())} {
+      shader_engine{CreateEngine(Settings::values.use_shader_jit.GetValue())},
+      vertex_workers{VertexWorkers::DefaultCount()} {
     InitializeRegs();
     dirty_regs.SetAllDirty();
 
@@ -762,6 +763,17 @@ void PicaCore::LoadVertices(bool is_indexed) {
     geometry_pipeline.Setup(shader_engine.get());
     ASSERT(!geometry_pipeline.NeedIndexInput() || is_indexed);
 
+    if (vertex_workers.Count() > 0 && !Debugging() && !geometry_pipeline.NeedIndexInput() &&
+        pipeline.num_vertices >= SplitMinVertices &&
+        unit_state_cache.IsUnitStateFree(vs_setup, regs.internal.vs.main_offset,
+                                         regs.internal.vs.output_mask)) {
+        LoadVerticesSplit(loader, base_address, index_address_8, index_address_16,
+                          is_indexed && index_u16, is_indexed);
+        split_vertices.fetch_add(pipeline.num_vertices, std::memory_order_relaxed);
+        return;
+    }
+    ordered_vertices.fetch_add(pipeline.num_vertices, std::memory_order_relaxed);
+
     for (u32 index = 0; index < pipeline.num_vertices; ++index) {
         // Indexed rendering doesn't use the start offset
         const u32 vertex = is_indexed
@@ -811,6 +823,60 @@ void PicaCore::LoadVertices(bool is_indexed) {
 
         // Send to geometry pipeline
         geometry_pipeline.SubmitVertex(vs_output);
+    }
+}
+
+void PicaCore::LoadVerticesSplit(const VertexLoader& loader, PAddr base_address,
+                                 const u8* indices_8, const u16* indices_16, bool index_u16,
+                                 bool is_indexed) {
+    const auto& pipeline = regs.internal.pipeline;
+    if (vertex_slots.empty()) {
+        vertex_slots.resize(1u << 16);
+    }
+    for (u32 first = 0; first < pipeline.num_vertices; first += SplitBlockVertices) {
+        const u32 count = std::min(SplitBlockVertices, pipeline.num_vertices - first);
+        if (++vertex_block == 0) {
+            std::fill(vertex_slots.begin(), vertex_slots.end(), VertexSlot{});
+            vertex_block = 1;
+        }
+        block_vertices.clear();
+        block_order.resize(count);
+        for (u32 i = 0; i < count; ++i) {
+            const u32 index = first + i;
+            if (!is_indexed) {
+                block_order[i] = static_cast<u32>(block_vertices.size());
+                block_vertices.push_back(index + pipeline.vertex_offset);
+                continue;
+            }
+            const u32 vertex = index_u16 ? indices_16[index] : indices_8[index];
+            VertexSlot& slot = vertex_slots[vertex];
+            if (slot.block != vertex_block) {
+                slot = {vertex_block, static_cast<u32>(block_vertices.size())};
+                block_vertices.push_back(vertex);
+            }
+            block_order[i] = slot.slot;
+        }
+
+        const u32 distinct = static_cast<u32>(block_vertices.size());
+        if (block_inputs.size() < distinct) {
+            block_inputs.resize(distinct);
+            block_outputs.resize(distinct);
+        }
+        for (u32 s = 0; s < distinct; ++s) {
+            loader.LoadVertex(base_address, first + s, block_vertices[s], block_inputs[s],
+                              input_default_attributes);
+        }
+        vertex_workers.Run(distinct, SplitPartVertices, [this](u32 begin, u32 end) {
+            ShaderUnit unit;
+            for (u32 s = begin; s < end; ++s) {
+                unit.LoadInput(regs.internal.vs, block_inputs[s]);
+                shader_engine->Run(vs_setup, unit);
+                unit.WriteOutput(regs.internal.vs, block_outputs[s]);
+            }
+        });
+        for (u32 i = 0; i < count; ++i) {
+            geometry_pipeline.SubmitVertex(block_outputs[block_order[i]]);
+        }
     }
 }
 

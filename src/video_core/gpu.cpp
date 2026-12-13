@@ -839,10 +839,11 @@ void GPU::VBlankCallback(std::uintptr_t user_data, s64 cycles_late) {
         impl->stream_bytes = 0;
         impl->walk_us = 0;
         LOG_INFO(HW_GPU,
-                 "GPU host us: list {} (hardware draws {}, software draws {}) fill {} transfer {} "
-                 "present {} flush {} invalidate {} call {}",
+                 "GPU host us: list {} (hardware draws {}, software draws {}, vertices split {} "
+                 "in order {}) fill {} transfer {} present {} flush {} invalidate {} call {}",
                  queue.kind_us[0], impl->pica.hw_draw_us.exchange(0),
-                 impl->pica.sw_draw_us.exchange(0), queue.kind_us[1], queue.kind_us[2],
+                 impl->pica.sw_draw_us.exchange(0), impl->pica.split_vertices.exchange(0),
+                 impl->pica.ordered_vertices.exchange(0), queue.kind_us[1], queue.kind_us[2],
                  queue.kind_us[3], queue.kind_us[4], queue.kind_us[5], queue.kind_us[6]);
     }
     if (impl->queue.Mode() == GpuMode::Deferred) {
