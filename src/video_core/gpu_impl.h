@@ -1,7 +1,6 @@
-// Copyright 2023 Citra Emulator Project
-// Copyright 2024 Azahar Emulator Project
-// Licensed under GPLv2 or any later version
-// Refer to the misc/licenses/gplv2.txt file included.
+// Copyright 2023-2026 Citra Emulator Project / Azahar Emulator Project
+// Licensed under GPLv3 or any later version
+// Refer to the LICENSE.txt file included.
 
 #pragma once
 
@@ -15,7 +14,7 @@
 #include "video_core/gpu.h"
 #include "video_core/gpu_access_audit.h"
 #include "video_core/gpu_debugger.h"
-#include "video_core/gpu_impl.h"
+#include "video_core/gpu_queue.h"
 #include "video_core/pica/front_end.h"
 #include "video_core/pica/pica_core.h"
 #include "video_core/pica/regs_lcd.h"
@@ -38,35 +37,27 @@ struct GPU::Impl {
     Core::TimingEventType* vblank_event;
     Service::GSP::InterruptHandler signal_interrupt;
 
-    // Stage 1 of the GPU thread: the front end walks each list before PicaCore and its
-    // interrupts are checked against PicaCore's.
+    // The guest's side of the GPU: the registers as the guest sees them and the front end that
+    // walks command lists over them. PicaCore keeps its own registers for drawing.
+    Pica::PicaCore::Regs regs{};
+    Pica::RegsLcd regs_lcd{};
     Pica::FrontEnd front_end;
     Pica::FrontEnd::ListWalk walk;
-    bool check_front_end = false;
-    bool capture_interrupts = false;
-    Service::GSP::InterruptHandler checked_interrupt;
+    GpuQueue queue;
     std::unique_ptr<GpuAccessAudit> audit;
-    std::vector<u64> back_end_interrupts;
-    struct FrontEndStats {
-        u64 frames = 0;
-        u64 lists = 0;
-        u64 draws = 0;
-        u64 interrupts = 0;
-        u64 mismatches = 0;
-        u64 read_ranges = 0;
-        u64 write_ranges = 0;
-        u64 segment_words = 0;
-        u64 ns = 0;
-    } front_end_stats;
 
     explicit Impl(Core::System& system, Frontend::EmuWindow& emu_window,
-                  Frontend::EmuWindow* secondary_window)
+                  Frontend::EmuWindow* secondary_window, GpuMode mode)
         : timing{system.CoreTiming()}, system{system}, memory{system.Memory()},
           debug_context{Pica::g_debug_context}, pica{memory, debug_context},
           renderer{VideoCore::CreateRenderer(emu_window, secondary_window, pica, system)},
           rasterizer{renderer->Rasterizer()},
           sw_blitter{std::make_unique<SwRenderer::SwBlitter>(memory, rasterizer)},
-          front_end{memory} {}
+          regs{pica.regs}, regs_lcd{pica.regs_lcd}, front_end{memory, regs.internal},
+          queue{mode, [this](GpuWork& work) { Run(work); }} {}
     ~Impl() = default;
+
+    /// Runs one item of GPU work, on the host.
+    void Run(GpuWork& work);
 };
 } // namespace VideoCore

@@ -4,6 +4,8 @@
 
 #pragma once
 
+#include <span>
+#include <vector>
 #include "common/common_types.h"
 #include "core/hle/service/gsp/gsp_interrupt.h"
 #include "video_core/pica/dirty_regs.h"
@@ -119,9 +121,19 @@ public:
 
     void BindRasterizer(VideoCore::RasterizerInterface* rasterizer);
 
-    void SetInterruptHandler(Service::GSP::InterruptHandler& signal_interrupt);
 
-    void ProcessCmdList(PAddr list, u32 size, bool ignore_list);
+    /// A copy of a command list segment, as the GPU front end walked it.
+    struct ListSegment {
+        PAddr addr;
+        std::vector<u32> words;
+    };
+
+    /**
+     * Processes a command list from the copies of its segments, jumps included. The front end
+     * walked the same words and raised the list's interrupts. A list the right eye disabler
+     * drops only has its interrupt delay accounted.
+     */
+    void ProcessCmdList(std::span<const ListSegment> segments, bool skip);
 
     const DelayGenerator& PendingDelay() const {
         return delay_generator;
@@ -392,25 +404,15 @@ private:
     }
 
 public:
-    struct RenderPropertiesGuess {
-        u32 vp_height;
-        PAddr paddr;
-        bool vp_heigh_found = false;
-        bool paddr_found = false;
-        // Whether the scanned list issues any geometry.
-        bool has_draw = false;
-    };
-
-    RenderPropertiesGuess GuessCmdRenderProperties(PAddr list, u32 size);
-
 private:
     Memory::MemorySystem& memory;
     VideoCore::RasterizerInterface* rasterizer;
     std::shared_ptr<DebugContext> debug_context;
-    Service::GSP::InterruptHandler signal_interrupt;
     GeometryPipeline geometry_pipeline;
     PrimitiveAssembler primitive_assembler;
     CommandList cmd_list;
+    std::span<const ListSegment> segments;
+    std::size_t next_segment = 0;
 
     // The command walker's handler interface
     friend class CommandWalker<PicaCore>;
