@@ -45,6 +45,11 @@ public:
     /// States whether a frame has been submitted. Resets after call.
     bool HasSubmittedFrame();
 
+    /// Whether a frame was submitted, without clearing it as HasSubmittedFrame does.
+    bool FrameSubmitted() const {
+        return submittedFrame;
+    }
+
     /// Flags that the framebuffer should be cleared.
     bool NeedsClearing() const override;
 

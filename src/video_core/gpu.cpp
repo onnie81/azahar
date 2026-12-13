@@ -144,6 +144,9 @@ GpuMode ModeFromEnvironment() {
     if (mode != nullptr && std::string_view{mode} == "deferred") {
         return GpuMode::Deferred;
     }
+    if (mode != nullptr && std::string_view{mode} == "threaded") {
+        return GpuMode::Threaded;
+    }
     return GpuMode::Off;
 }
 
@@ -246,6 +249,32 @@ void GPU::Impl::Run(GpuWork& work) {
 
 void GPU::Drain() {
     impl->queue.Drain();
+}
+
+GpuMode GPU::Mode() const {
+    return impl->queue.Mode();
+}
+
+void GPU::RunHost(const std::function<bool()>& done, bool drain) {
+    impl->queue.RunHost(done, drain);
+}
+
+void GPU::WakeHost() {
+    impl->queue.Wake();
+}
+
+u64 GPU::Presents() const {
+    return impl->presents;
+}
+
+bool GPU::DiskResourcesLoadCrashed(u64 program_id) {
+    impl->queue.Drain();
+    return impl->rasterizer->DiskResourcesLoadCrashed(program_id);
+}
+
+void GPU::SwitchDiskResources(u64 program_id) {
+    impl->queue.Push(
+        Work::Call{[this, program_id] { impl->rasterizer->SwitchDiskResources(program_id); }});
 }
 
 constexpr Result ResultInvalidGpuBuffer(ErrorDescription::InvalidAddress, ErrorModule::GX,
@@ -754,6 +783,7 @@ void GPU::VBlankCallback(std::uintptr_t user_data, s64 cycles_late) {
     Work::Present present{{}, impl->regs_lcd};
     std::copy_n(impl->regs.framebuffer_config, 2, present.framebuffers.begin());
     impl->tracker.Queued(PresentFootprint(impl->regs), impl->queue.Push(std::move(present)));
+    ++impl->presents;
     if (impl->queue.Mode() == GpuMode::Deferred) {
         impl->queue.Drain();
     }

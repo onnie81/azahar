@@ -1142,13 +1142,13 @@ bool GSP_GPU::GrantGpuRight(u32 thread_id, u32 client_thread_id, const Kernel::P
     ApplyPerProgramSettings(process);
 
     const u64 program_id = process.codeset->program_id;
-    auto* const rasterizer = system.GPU().Renderer().Rasterizer();
-    const bool load_crashed = rasterizer->DiskResourcesLoadCrashed(program_id);
+    auto& gpu = system.GPU();
+    const bool load_crashed = gpu.DiskResourcesLoadCrashed(program_id);
     if (load_crashed) {
         system.SetStatus(Core::System::ResultStatus::ErrorShaderCacheCrash,
                          fmt::format("{:016X}", program_id).c_str());
     } else {
-        rasterizer->SwitchDiskResources(program_id);
+        gpu.SwitchDiskResources(program_id);
     }
 
     thread_id_with_rights = thread_id;
@@ -1168,7 +1168,7 @@ void GSP_GPU::DeferDiskResourcesSwitch(u64 program_id, std::shared_ptr<Kernel::E
 void GSP_GPU::ProcessDeferredSwitch() {
     const auto deferred = std::move(deferred_switches.front());
     deferred_switches.pop_front();
-    system.GPU().Renderer().Rasterizer()->SwitchDiskResources(deferred.program_id);
+    system.GPU().SwitchDiskResources(deferred.program_id);
     deferred.event->Signal();
 }
 

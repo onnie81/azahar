@@ -5,8 +5,11 @@
 #pragma once
 
 #include <array>
+#include <condition_variable>
 #include <deque>
 #include <functional>
+#include <mutex>
+#include <thread>
 #include <variant>
 #include <vector>
 #include "common/common_types.h"
@@ -71,7 +74,8 @@ using GpuWork = std::variant<Work::CommandList, Work::Fill, Work::Transfer, Work
 
 /**
  * The ordered queue between the guest and the GPU. The guest numbers each item it pushes; the
- * host runs them strictly in order. The guest waits only for items it needs done.
+ * host runs them strictly in order. The guest waits only for items it needs done. In threaded
+ * mode the host thread runs the items in RunHost, and waits made on it run them in place.
  */
 class GpuQueue {
 public:
@@ -91,19 +95,23 @@ public:
     void WaitFor(u64 seq);
 
     /// Returns once all queued work is done.
-    void Drain() {
-        WaitFor(queued);
-    }
+    void Drain();
 
-    u64 Queued() const {
-        return queued;
-    }
+    u64 Queued() const;
+    u64 Completed() const;
 
-    u64 Completed() const {
-        return completed;
-    }
+    /**
+     * Threaded mode, on the host thread: runs the work as it is queued until done() holds, and
+     * with drain, nothing is queued. done() is checked when work is queued or done, and after
+     * Wake(). The thread that made the queue is the host until RunHost is called on another.
+     */
+    void RunHost(const std::function<bool()>& done, bool drain);
+
+    /// Has RunHost check its condition again.
+    void Wake();
 
 private:
+    bool OnHost() const;
     void RunUntil(u64 seq);
 
     GpuMode mode;
@@ -111,6 +119,11 @@ private:
     std::deque<GpuWork> pending;
     u64 queued = 0;
     u64 completed = 0;
+
+    mutable std::mutex mutex;
+    std::condition_variable changed;
+    std::thread::id host_thread{};
+    bool running_on_host = false;
 };
 
 } // namespace VideoCore

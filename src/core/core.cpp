@@ -1288,7 +1288,7 @@ void System::serialize(Archive& ar, const unsigned int file_version) {
                 const std::shared_ptr<Kernel::Process> process = thread->owner_process.lock();
                 if (process) {
                     gpu->ApplyPerProgramSettings(process->codeset->program_id);
-                    gpu->Renderer().Rasterizer()->SwitchDiskResources(process->codeset->program_id);
+                    gpu->SwitchDiskResources(process->codeset->program_id);
                 }
             }
         }
