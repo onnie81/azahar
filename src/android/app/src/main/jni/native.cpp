@@ -6,6 +6,7 @@
 #include <chrono>
 #include <codecvt>
 #include <condition_variable>
+#include <functional>
 #include <mutex>
 #include <optional>
 #include <thread>
@@ -246,18 +247,34 @@ static void WaitForEmulationSurfaces(std::unique_lock<std::recursive_mutex>& sur
 }
 
 // Threaded GPU mode: this thread, which holds the graphics context, runs the GPU work, and the
-// guest runs on a thread of its own. Errors the guest meets are handled here, where the Java side
-// is reachable, while the guest waits.
+// guest runs on a thread of its own. Resets and save states, which replace the GPU, and the errors
+// the guest meets run here, where the Java side is reachable, while the guest waits.
 static Core::System::ResultStatus RunThreaded(Core::System& system) {
-    std::mutex error_mutex;
-    std::condition_variable error_handled;
-    std::optional<Core::System::ResultStatus> error;
+    using Work = std::function<Core::System::ResultStatus()>;
+    std::mutex handoff_mutex;
+    std::condition_variable handoff_done;
+    Work handoff;
     std::atomic<bool> guest_done{false};
     Core::System::ResultStatus exit_result = Core::System::ResultStatus::Success;
 
+    const auto hand_over = [&](Work work) {
+        std::unique_lock lock{handoff_mutex};
+        handoff = std::move(work);
+        system.GPU().WakeHost();
+        handoff_done.wait(lock, [&] { return !handoff; });
+    };
+
+    system.SetSignalsDeferred(true);
     std::thread guest([&] {
         system.RegisterCoreLoopThreadId();
+        bool ran = true;
         while (!stop_run) {
+            // A save state waiting for async operations lets the guest run between tries.
+            if (ran && system.HasDeferredSignals()) {
+                ran = false;
+                hand_over([&] { return system.RunDeferredSignals(); });
+                continue;
+            }
             if (pause_emulation) {
                 system.DSP().SetOutputPaused(true);
                 {
@@ -268,13 +285,11 @@ static Core::System::ResultStatus RunThreaded(Core::System& system) {
                 continue;
             }
             const auto result = system.RunLoop();
+            ran = true;
             if (result == Core::System::ResultStatus::Success) {
                 continue;
             }
-            std::unique_lock lock{error_mutex};
-            error = result;
-            system.GPU().WakeHost();
-            error_handled.wait(lock, [&] { return !error.has_value(); });
+            hand_over([result] { return result; });
             if (result == Core::System::ResultStatus::ShutdownRequested) {
                 break;
             }
@@ -283,22 +298,24 @@ static Core::System::ResultStatus RunThreaded(Core::System& system) {
         system.GPU().WakeHost();
     });
 
-    const auto has_error = [&] {
-        std::scoped_lock lock{error_mutex};
-        return error.has_value();
+    const auto has_handoff = [&] {
+        std::scoped_lock lock{handoff_mutex};
+        return static_cast<bool>(handoff);
     };
     while (!guest_done) {
-        system.GPU().RunHost([&] { return guest_done || has_error(); }, false);
-        std::unique_lock lock{error_mutex};
-        if (!error) {
+        system.GPU().RunHost([&] { return guest_done || has_handoff(); }, false);
+        std::unique_lock lock{handoff_mutex};
+        if (!handoff) {
             continue;
         }
-        const auto result = *error;
+        const Work work = handoff;
         lock.unlock();
+        system.GPU().RunHost([] { return true; }, true);
+        const auto result = work();
         if (result == Core::System::ResultStatus::ShutdownRequested) {
             exit_result = result;
             stop_run = true;
-        } else {
+        } else if (result != Core::System::ResultStatus::Success) {
             auto* handler = InputManager::NDKMotionHandler();
             if (handler) {
                 handler->DisableSensors();
@@ -313,11 +330,12 @@ static Core::System::ResultStatus RunThreaded(Core::System& system) {
             }
         }
         lock.lock();
-        error.reset();
-        error_handled.notify_all();
+        handoff = nullptr;
+        handoff_done.notify_all();
     }
     guest.join();
     system.GPU().RunHost([] { return true; }, true);
+    system.SetSignalsDeferred(false);
     return exit_result;
 }
 

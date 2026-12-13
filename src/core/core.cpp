@@ -126,31 +126,12 @@ static void ExecuteCore(ARM_Interface& core, Kernel::Thread* thread, bool tight_
     }
 }
 
-System::ResultStatus System::RunLoop(bool tight_loop) {
-    status = ResultStatus::Success;
-
-    if (!IsPoweredOn()) {
-        return ResultStatus::ErrorNotInitialized;
-    }
-
-#ifdef ENABLE_GDBSTUB
-    if (GDBStub::IsServerEnabled()) {
-        // The break flag is only set if GDB is connected,
-        // we can do clearing here safely. If it is ever
-        // used outside, move the clearing outside the if.
-        for (auto& cpu_core : cpu_cores) {
-            cpu_core->ClearBreakFlag();
-        }
-    }
-#endif
-
-    ProcessPendingWork(WorkPoint::CpuSlice);
-
+std::optional<System::ResultStatus> System::RunSignals(bool all) {
     Signal signal{Signal::None};
     u32 param{};
     {
         std::scoped_lock lock{signal_mutex};
-        if (current_signal != Signal::None) {
+        if (current_signal != Signal::None && (all || current_signal == Signal::Shutdown)) {
             signal = current_signal;
             param = signal_param;
             current_signal = Signal::None;
@@ -207,6 +188,10 @@ System::ResultStatus System::RunLoop(bool tight_loop) {
         break;
     }
 
+    if (!all) {
+        return std::nullopt;
+    }
+
     if (save_state_request_status == SaveStateStatus::LOADING && kernel.get() &&
         !kernel->AreAsyncOperationsPending()) {
         const u32 slot = save_state_slot;
@@ -244,6 +229,46 @@ System::ResultStatus System::RunLoop(bool tight_loop) {
         LOG_ERROR(Core, "Cannot perform save state operation due to pending async operations");
         status_details = "Cannot perform save state operation due to pending async operations";
         return ResultStatus::ErrorSavestate;
+    }
+    return std::nullopt;
+}
+
+bool System::HasDeferredSignals() {
+    std::scoped_lock lock{signal_mutex};
+    return (current_signal != Signal::None && current_signal != Signal::Shutdown) ||
+           save_state_request_status != SaveStateStatus::NONE;
+}
+
+System::ResultStatus System::RunDeferredSignals() {
+    status = ResultStatus::Success;
+    if (!IsPoweredOn()) {
+        return ResultStatus::ErrorNotInitialized;
+    }
+    return RunSignals(true).value_or(ResultStatus::Success);
+}
+
+System::ResultStatus System::RunLoop(bool tight_loop) {
+    status = ResultStatus::Success;
+
+    if (!IsPoweredOn()) {
+        return ResultStatus::ErrorNotInitialized;
+    }
+
+#ifdef ENABLE_GDBSTUB
+    if (GDBStub::IsServerEnabled()) {
+        // The break flag is only set if GDB is connected,
+        // we can do clearing here safely. If it is ever
+        // used outside, move the clearing outside the if.
+        for (auto& cpu_core : cpu_cores) {
+            cpu_core->ClearBreakFlag();
+        }
+    }
+#endif
+
+    ProcessPendingWork(WorkPoint::CpuSlice);
+
+    if (const auto result = RunSignals(!signals_deferred)) {
+        return *result;
     }
 
     // All cores should have executed the same amount of ticks. If this is not the case an event was
