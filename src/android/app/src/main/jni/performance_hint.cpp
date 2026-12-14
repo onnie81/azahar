@@ -4,7 +4,7 @@
 
 #include <cstdint>
 #include <dlfcn.h>
-#include <unistd.h>
+#include <utility>
 #include "common/logging/log.h"
 #include "jni/performance_hint.h"
 
@@ -47,20 +47,21 @@ const HintApi* GetApi() {
 
 } // Anonymous namespace
 
-PerformanceHintSession::PerformanceHintSession(std::chrono::nanoseconds target)
-    : current_target{target} {
+PerformanceHintSession::PerformanceHintSession(std::chrono::nanoseconds target,
+                                               std::vector<int32_t> threads_)
+    : current_target{target}, threads{std::move(threads_)} {
     const HintApi* api = GetApi();
     if (!api) {
         LOG_INFO(Frontend, "Performance hint sessions are not available");
         return;
     }
     APerformanceHintManager* manager = api->get_manager();
-    const int32_t tid = gettid();
     if (manager) {
-        session = api->create_session(manager, &tid, 1, target.count());
+        session = api->create_session(manager, threads.data(), threads.size(), target.count());
     }
     if (session) {
-        LOG_INFO(Frontend, "Performance hint session created, target {} us", target.count() / 1000);
+        LOG_INFO(Frontend, "Performance hint session created for {} threads, target {} us",
+                 threads.size(), target.count() / 1000);
     } else {
         LOG_WARNING(Frontend, "Could not create a performance hint session");
     }
