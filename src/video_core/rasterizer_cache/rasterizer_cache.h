@@ -5,6 +5,7 @@
 #pragma once
 
 #include <cstring>
+#include <limits>
 #include <type_traits>
 #include <unordered_map>
 #include <boost/container/small_vector.hpp>
@@ -1212,6 +1213,7 @@ void RasterizerCache<T>::ValidateSurface(SurfaceId surface_id, PAddr addr, u32 s
             continue;
         }
 
+        CompleteDownloads(params.addr, params.size);
         if (!RelayoutSurface(surface_id, params) &&
             !ValidateFromWriters(surface_id, interval, params.GetInterval())) {
             FlushRegion(params.addr, params.size);
@@ -1308,6 +1310,7 @@ bool RasterizerCache<T>::ValidateFromWriters(SurfaceId surface_id, SurfaceInterv
 template <class T>
 void RasterizerCache<T>::UploadSurface(Surface& surface, SurfaceInterval interval) {
     MICROPROFILE_SCOPE(RasterizerCache_UploadSurface);
+    CompleteDownloads(boost::icl::first(interval), boost::icl::length(interval));
     MarkDebugUsage(surface, SurfaceUsageBits::Upload);
 
     const SurfaceParams load_info = surface.FromInterval(interval);
@@ -1659,6 +1662,8 @@ void RasterizerCache<T>::ClearAll(bool flush) {
     if (flush) {
         FlushRegion(0x0, 0xFFFFFFFF);
     }
+    pending_downloads.clear();
+    pending_bytes = 0;
 
     // Remove the whole cache without really looking at it.
     dirty_regions.clear();
@@ -1672,6 +1677,7 @@ void RasterizerCache<T>::FlushRegion(PAddr addr, u32 size, SurfaceId flush_surfa
         return;
     }
 
+    CompleteDownloads(addr, size);
     const SurfaceInterval flush_interval(addr, addr + size);
     SurfaceRegions flushed_intervals;
     DebugOpScope op_scope(*this, SurfaceOp::Flush, addr, addr + size,
@@ -1730,6 +1736,9 @@ void RasterizerCache<T>::InvalidateRegion(PAddr addr, u32 size, SurfaceId region
         return;
     }
 
+    if (!region_owner_id) {
+        CompleteDownloads(addr, size);
+    }
     const SurfaceInterval invalid_interval(addr, addr + size);
     DebugOpScope op_scope(*this, SurfaceOp::Invalidate, addr, addr + size,
                           region_owner_id ? &slot_surfaces[region_owner_id] : nullptr, nullptr, {},
@@ -1795,6 +1804,114 @@ void RasterizerCache<T>::InvalidateRegion(PAddr addr, u32 size, SurfaceId region
 
     for (const SurfaceId surface_id : remove_surfaces) {
         UnregisterSurface(surface_id);
+    }
+}
+
+template <class T>
+bool RasterizerCache<T>::DeferDmaCopy(PAddr src, PAddr dst, u32 size) {
+    constexpr bool supported =
+        requires(Runtime& r, const StagingData& s) { r.DeferDownload(s); };
+    if constexpr (!supported) {
+        return false;
+    } else {
+        constexpr u64 MaxPendingBytes = 4 << 20;
+        const u64 src_end = static_cast<u64>(src) + size;
+        const u64 dst_end = static_cast<u64>(dst) + size;
+        if (size == 0 || size > MaxPendingBytes || (src < dst_end && dst < src_end)) {
+            return false;
+        }
+#ifdef ENABLE_SURFACE_VIEWER
+        if (debug_tracking) {
+            return false;
+        }
+#endif
+        const SurfaceInterval interval{src, src + size};
+        SurfaceId owner_id{};
+        u32 owned = 0;
+        for (const auto& [region, surface_id] : RangeFromInterval(dirty_regions, interval)) {
+            if (owner_id && surface_id != owner_id) {
+                return false;
+            }
+            owner_id = surface_id;
+            owned += boost::icl::length(region & interval);
+        }
+        if (!owner_id || owned != size) {
+            return false;
+        }
+        {
+            const Surface& owner = slot_surfaces[owner_id];
+            if (owner.type == SurfaceType::Fill || owner.LevelOf(src) != owner.LevelOf(src + size - 1)) {
+                return false;
+            }
+        }
+        if (pending_bytes + size > MaxPendingBytes) {
+            CompleteDownloads(0, std::numeric_limits<u32>::max());
+        }
+        InvalidateRegion(dst, size);
+
+        Surface& surface = slot_surfaces[owner_id];
+        MarkDebugUsage(surface, SurfaceUsageBits::Download);
+        const SurfaceParams flush_info = surface.FromInterval(interval);
+        const u32 download_size =
+            flush_info.width * flush_info.height * surface.GetInternalBytesPerPixel();
+        const auto staging = runtime.FindStaging(download_size, false);
+        const BufferTextureCopy download = {
+            .buffer_offset = staging.offset,
+            .buffer_size = staging.size,
+            .texture_rect = surface.GetSubRect(flush_info),
+            .texture_level = surface.LevelOf(src),
+        };
+        surface.Download(download, staging, false, true);
+        RecordDebugTransfer(SurfaceOp::Download, surface, src, src + size, download_size);
+        pending_downloads.push_back({
+            .flush_info = flush_info,
+            .start = src,
+            .end = src + size,
+            .copy_to = dst,
+            .staging = runtime.DeferDownload(staging),
+            .needs_conversion = runtime.NeedsConversion(surface),
+        });
+        pending_bytes += size;
+        dirty_regions -= interval;
+        SurfaceBase::state_epoch++;
+        return true;
+    }
+}
+
+template <class T>
+void RasterizerCache<T>::CompleteDownloads(PAddr addr, u32 size) {
+    if (pending_downloads.empty()) {
+        return;
+    }
+    const u64 end = static_cast<u64>(addr) + size;
+    const auto touches = [&](PAddr start, u64 length) {
+        return start < end && addr < start + length;
+    };
+    std::size_t count = 0;
+    for (std::size_t i = 0; i < pending_downloads.size(); ++i) {
+        const PendingDownload& pending = pending_downloads[i];
+        const u64 length = pending.end - pending.start;
+        if (touches(pending.start, length) || touches(pending.copy_to, length)) {
+            count = i + 1;
+        }
+    }
+    if constexpr (requires(Runtime& r, const DeferredStaging& s) { r.WaitDeferred(s); }) {
+        for (; count > 0; --count) {
+            const PendingDownload pending = pending_downloads.front();
+            pending_downloads.pop_front();
+            const u32 length = pending.end - pending.start;
+            pending_bytes -= length;
+            MemoryRef source = memory.GetPhysicalRef(pending.start);
+            MemoryRef copy = memory.GetPhysicalRef(pending.copy_to);
+            if (!source || !copy) [[unlikely]] {
+                continue;
+            }
+            const auto source_bytes = source.GetWriteBytes(length);
+            EncodeTexture(pending.flush_info, pending.start, pending.end,
+                          runtime.WaitDeferred(pending.staging), source_bytes,
+                          pending.needs_conversion);
+            std::memcpy(copy.GetWriteBytes(length).data(), source_bytes.data(), length);
+        }
     }
 }
 

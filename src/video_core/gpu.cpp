@@ -266,6 +266,10 @@ void GPU::Impl::Run(GpuWork& work) {
                     }
                     audit->Begin(item.footprint, lists);
                 }
+                if (queue.Mode() == GpuMode::Off) {
+                    // Vertex arrays are read in place
+                    rasterizer->CompleteDownloads();
+                }
                 const Pica::StreamCopyScope streams{&item.streams};
                 pica.ProcessCmdList(item.segments, item.skip);
                 if (audit) {
@@ -276,6 +280,7 @@ void GPU::Impl::Run(GpuWork& work) {
                     audit->Begin(FillFootprint(item.config), {});
                 }
                 if (!rasterizer->AccelerateFill(item.config)) {
+                    rasterizer->CompleteDownloads();
                     sw_blitter->MemoryFill(item.config);
                 }
                 if (audit) {
@@ -288,10 +293,12 @@ void GPU::Impl::Run(GpuWork& work) {
                 }
                 if (config.is_texture_copy) {
                     if (!rasterizer->AccelerateTextureCopy(config)) {
+                        rasterizer->CompleteDownloads();
                         sw_blitter->TextureCopy(config);
                     }
                 } else if (item.allowed) {
                     if (!rasterizer->AccelerateDisplayTransfer(config)) {
+                        rasterizer->CompleteDownloads();
                         sw_blitter->DisplayTransfer(config);
                     }
                 }
@@ -419,7 +426,7 @@ void GPU::ClearAll(bool flush) {
 }
 
 bool GPU::QueueDma(VAddr src, VAddr dst, u32 size) {
-    if (impl->queue.Mode() == GpuMode::Off || size == 0) {
+    if (size == 0) {
         return false;
     }
     const auto src_addr = VirtualToPhysicalAddress(src, size);
@@ -433,17 +440,29 @@ bool GPU::QueueDma(VAddr src, VAddr dst, u32 size) {
     if (from.size() < size || to.size() < size) {
         return false;
     }
-    // The copy runs after the work queued before it, as the GPU would see the memory then. The
-    // guest waits for it only when it touches the destination.
     Pica::Footprint footprint;
     footprint.AddRead(*src_addr, size);
     footprint.AddWrite(*dst_addr, size);
+    if (impl->queue.Mode() == GpuMode::Off) {
+        // The GPU downloads the source without waiting; the guest's next access to either range
+        // writes them.
+        if (!impl->rasterizer->DeferDmaCopy(*src_addr, *dst_addr, size)) {
+            return false;
+        }
+        impl->tracker.Queued(footprint, impl->queue.RanInPlace());
+        return true;
+    }
+    // The copy runs after the work queued before it, as the GPU would see the memory then. The
+    // guest waits for it only when it touches the destination.
     const u64 seq =
         impl->queue.Push(Work::Call{[this, src = *src_addr, dst = *dst_addr, from, to, size] {
+            if (impl->rasterizer->DeferDmaCopy(src, dst, size)) {
+                return;
+            }
             impl->rasterizer->FlushRegion(src, size);
+            impl->rasterizer->InvalidateRegion(dst, size);
             const auto read = ReadForUpload(src, from.first(size));
             std::memmove(to.data(), read.Bytes().data(), size);
-            impl->rasterizer->InvalidateRegion(dst, size);
         }});
     impl->tracker.Queued(footprint, seq);
     return true;
@@ -826,6 +845,7 @@ void GPU::SubmitCmdList(u32 index) {
         auto& pica_config = impl->pica.regs.internal.pipeline.command_buffer;
         pica_config = config;
         if (right_eye_disabler->ShouldAllowCmdQueueTrigger(addr, size)) {
+            impl->rasterizer->CompleteDownloads();
             impl->front_end.BeginInPlace(addr, size, walk);
             impl->pica.ProcessCmdListInPlace(addr, size, impl->front_end);
         } else {

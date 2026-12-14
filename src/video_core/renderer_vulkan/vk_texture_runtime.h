@@ -195,6 +195,12 @@ public:
     /// Returns true if the provided pixel format needs convertion
     bool NeedsConversion(const Surface& surface) const;
 
+    /// Keeps a download recorded without waiting in a buffer of its own until it is read.
+    VideoCore::DeferredStaging DeferDownload(const VideoCore::StagingData& staging);
+
+    /// The bytes of a deferred download, waiting for the GPU if it is not done.
+    std::span<u8> WaitDeferred(const VideoCore::DeferredStaging& staging);
+
 private:
     /// Clears a partial texture rect using a clear rectangle
     void ClearTextureWithRenderpass(Surface& surface, const VideoCore::TextureClear& clear);
@@ -208,6 +214,7 @@ private:
     BlitHelper blit_helper;
     StreamBuffer upload_buffer;
     StreamBuffer download_buffer;
+    StreamBuffer deferred_buffer;
     u32 num_swapchain_images;
 };
 
