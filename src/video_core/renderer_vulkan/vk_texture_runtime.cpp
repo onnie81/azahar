@@ -602,13 +602,16 @@ bool TextureRuntime::CanCopyGuestWords(const Surface& source, const Surface& des
         const bool word_format =
             format == PixelFormat::RGBA8 ||
             (format == PixelFormat::D24S8 && surface.traits.native == vk::Format::eD24UnormS8Uint);
+        const bool depth_format = as_dest && format == PixelFormat::D24 &&
+                                  surface.traits.native == vk::Format::eX8D24UnormPack32 &&
+                                  !surface.traits.needs_conversion;
         const bool texture_format =
             as_dest &&
             (format == PixelFormat::A8 || format == PixelFormat::I8 ||
              format == PixelFormat::IA4 || format == PixelFormat::IA8 ||
              format == PixelFormat::RG8) &&
             surface.traits.native == vk::Format::eR8G8B8A8Unorm && !surface.traits.needs_conversion;
-        return (word_format || texture_format) && start >= surface.addr &&
+        return (word_format || texture_format || depth_format) && start >= surface.addr &&
                end <= surface.addr + surface.width * surface.height * surface.GetFormatBpp() / 8 &&
                surface.width == surface.stride && surface.res_scale == 1 &&
                surface.sample_count == 1;

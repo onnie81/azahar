@@ -21,6 +21,7 @@ layout(binding = 2) buffer Staging {
 #define KIND_IA4 3u
 #define KIND_IA8 4u
 #define KIND_RG8 5u
+#define KIND_D24 6u
 
 uint Kind(uint format) {
     return format >> 4;
@@ -61,6 +62,19 @@ uint StagedTexel(uint offset, uint width, uint height, uint first_row, uint form
     }
     const uint tile = offset >> (6u + shift);
     const uint m = (offset >> shift) & 63u;
+    const uint tiles_per_row = width >> 3;
+    const uint x = ((tile % tiles_per_row) << 3) | (m & 1u) | ((m >> 1) & 2u) | ((m >> 2) & 4u);
+    const uint y = ((tile / tiles_per_row) << 3) | ((m >> 1) & 1u) | ((m >> 2) & 2u) | ((m >> 3) & 4u);
+    return (height - 1u - y - first_row) * width + x;
+}
+
+// The staged texel of texel t of a surface, in guest order.
+uint StagedIndex(uint t, uint width, uint height, uint first_row, uint format) {
+    if ((format & FORMAT_LINEAR) != 0u) {
+        return (t / width - first_row) * width + t % width;
+    }
+    const uint tile = t >> 6;
+    const uint m = t & 63u;
     const uint tiles_per_row = width >> 3;
     const uint x = ((tile % tiles_per_row) << 3) | (m & 1u) | ((m >> 1) & 2u) | ((m >> 2) & 4u);
     const uint y = ((tile / tiles_per_row) << 3) | ((m >> 1) & 1u) | ((m >> 2) & 2u) | ((m >> 3) & 4u);
@@ -108,6 +122,17 @@ void main() {
     }
 
     const uint kind = Kind(dst_format);
+    if (kind == KIND_D24) {
+        // Three guest bytes a texel, in the low bytes of its staged depth word
+        for (uint k = 0u; k < 4u; ++k) {
+            const uint offset = addr + k - dst_addr;
+            const uint t = StagedIndex(offset / 3u, dst_width, dst_height, dst_first_row, dst_format);
+            const uint shift = (offset % 3u) * 8u;
+            atomicAnd(staging.words[dst_base + t], ~(0xFFu << shift));
+            atomicOr(staging.words[dst_base + t], ((word >> (k * 8u)) & 0xFFu) << shift);
+        }
+        return;
+    }
     if (kind != 0u) {
         const uint shift = TexelShift(dst_format);
         for (uint k = 0u; k < (4u >> shift); ++k) {
