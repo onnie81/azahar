@@ -5,14 +5,15 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdlib>
+#include <cstring>
 #include <string_view>
 #include <type_traits>
 #include "common/alignment.h"
 #include "common/archives.h"
-#include "common/scope_exit.h"
-#include "common/settings.h"
 #include "common/hacks/hack_manager.h"
 #include "common/microprofile.h"
+#include "common/scope_exit.h"
+#include "common/settings.h"
 #include "core/core.h"
 #include "core/core_timing.h"
 #include "core/hle/service/gsp/gsp_gpu.h"
@@ -417,6 +418,37 @@ void GPU::ClearAll(bool flush) {
     impl->tracker.Clear();
 }
 
+bool GPU::QueueDma(VAddr src, VAddr dst, u32 size) {
+    if (impl->queue.Mode() == GpuMode::Off || size == 0) {
+        return false;
+    }
+    const auto src_addr = VirtualToPhysicalAddress(src, size);
+    const auto dst_addr = VirtualToPhysicalAddress(dst, size);
+    // A source the GPU did not write is copied at once, with no wait
+    if (!src_addr || !dst_addr || !impl->tracker.HasDirty(*src_addr, size)) {
+        return false;
+    }
+    const std::span<u8> from = impl->memory.GetPhysicalSpan(*src_addr);
+    const std::span<u8> to = impl->memory.GetPhysicalSpan(*dst_addr);
+    if (from.size() < size || to.size() < size) {
+        return false;
+    }
+    // The copy runs after the work queued before it, as the GPU would see the memory then. The
+    // guest waits for it only when it touches the destination.
+    Pica::Footprint footprint;
+    footprint.AddRead(*src_addr, size);
+    footprint.AddWrite(*dst_addr, size);
+    const u64 seq =
+        impl->queue.Push(Work::Call{[this, src = *src_addr, dst = *dst_addr, from, to, size] {
+            impl->rasterizer->FlushRegion(src, size);
+            const auto read = ReadForUpload(src, from.first(size));
+            std::memmove(to.data(), read.Bytes().data(), size);
+            impl->rasterizer->InvalidateRegion(dst, size);
+        }});
+    impl->tracker.Queued(footprint, seq);
+    return true;
+}
+
 Result GPU::Execute(const Service::GSP::Command& command) {
     using Service::GSP::CommandId;
     auto& regs = impl->regs;
@@ -424,17 +456,21 @@ Result GPU::Execute(const Service::GSP::Command& command) {
 
     switch (command.id) {
     case CommandId::RequestDma: {
-        impl->system.Memory().RasterizerFlushVirtualRegion(
-            command.dma_request.source_address, command.dma_request.size, Memory::FlushMode::Flush);
-        impl->system.Memory().RasterizerFlushVirtualRegion(command.dma_request.dest_address,
-                                                           command.dma_request.size,
-                                                           Memory::FlushMode::Invalidate);
+        if (!QueueDma(command.dma_request.source_address, command.dma_request.dest_address,
+                      command.dma_request.size)) {
+            impl->system.Memory().RasterizerFlushVirtualRegion(command.dma_request.source_address,
+                                                               command.dma_request.size,
+                                                               Memory::FlushMode::Flush);
+            impl->system.Memory().RasterizerFlushVirtualRegion(command.dma_request.dest_address,
+                                                               command.dma_request.size,
+                                                               Memory::FlushMode::Invalidate);
 
-        // TODO(Subv): These memory accesses should not go through the application's memory mapping.
-        // They should go through the GSP module's memory mapping.
-        const auto process = impl->system.Kernel().GetCurrentProcess();
-        impl->memory.CopyBlock(*process, command.dma_request.dest_address,
-                               command.dma_request.source_address, command.dma_request.size);
+            // TODO(Subv): These memory accesses should not go through the application's memory
+            // mapping. They should go through the GSP module's memory mapping.
+            const auto process = impl->system.Kernel().GetCurrentProcess();
+            impl->memory.CopyBlock(*process, command.dma_request.dest_address,
+                                   command.dma_request.source_address, command.dma_request.size);
+        }
 
         auto is_vram = [&](u32 addr) {
             return addr >= Memory::VRAM_VADDR && addr <= Memory::VRAM_VADDR_END;

@@ -148,6 +148,10 @@ private:
 
     void MemoryTransfer();
 
+    /// With the GPU thread on, queues a DMA between GPU visible buffers to run in order with
+    /// the work before it. Returns false when the guest has to copy now.
+    bool QueueDma(VAddr src, VAddr dst, u32 size);
+
     void VBlankCallback(uintptr_t user_data, s64 cycles_late);
 
     friend class boost::serialization::access;
