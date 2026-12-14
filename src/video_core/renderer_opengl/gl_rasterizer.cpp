@@ -859,6 +859,10 @@ void RasterizerOpenGL::FlushRegion(PAddr addr, u32 size) {
     res_cache.FlushRegion(addr, size);
 }
 
+std::pair<u64, u64> RasterizerOpenGL::FlushForRead(PAddr addr, u32 size) {
+    return res_cache.FlushForRead(addr, size);
+}
+
 void RasterizerOpenGL::InvalidateRegion(PAddr addr, u32 size) {
     res_cache.InvalidateRegion(addr, size);
 }

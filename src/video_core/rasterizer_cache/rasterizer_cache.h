@@ -5,6 +5,7 @@
 #pragma once
 
 #include <cstring>
+#include <iterator>
 #include <limits>
 #include <type_traits>
 #include <unordered_map>
@@ -1812,6 +1813,38 @@ void RasterizerCache<T>::FlushRegion(PAddr addr, u32 size, SurfaceId flush_surfa
         dirty_regions -= flushed_intervals;
         SurfaceBase::state_epoch++;
     }
+}
+
+template <class T>
+std::pair<u64, u64> RasterizerCache<T>::FlushForRead(PAddr addr, u32 size) {
+    FlushRegion(addr, size);
+    const u64 end = static_cast<u64>(addr) + size;
+    u64 lower = 0;
+    u64 upper = u64{1} << 32;
+    const auto next = dirty_regions.lower_bound(SurfaceInterval{addr, static_cast<PAddr>(end)});
+    if (next != dirty_regions.end()) {
+        if (boost::icl::first(next->first) < end) {
+            return {addr, end};
+        }
+        upper = boost::icl::first(next->first);
+    }
+    if (next != dirty_regions.begin()) {
+        lower = boost::icl::last_next(std::prev(next)->first);
+    }
+    // Downloads still to be written back hold GPU data for their source and destination.
+    for (const PendingDownload& pending : pending_downloads) {
+        const u64 length = pending.end - pending.start;
+        for (const u64 start : {u64{pending.start}, u64{pending.copy_to}}) {
+            if (start + length <= addr) {
+                lower = std::max(lower, start + length);
+            } else if (start >= end) {
+                upper = std::min(upper, start);
+            } else {
+                return {addr, end};
+            }
+        }
+    }
+    return {lower, upper};
 }
 
 template <class T>

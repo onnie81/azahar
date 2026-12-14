@@ -202,10 +202,17 @@ void PageTracker::Queued(const Pica::Footprint& footprint, u64 seq) {
     };
     mark(footprint.reads, State::Shared);
     mark(footprint.writes, State::Dirty);
+    if (!footprint.writes.empty()) {
+        writes++;
+    }
 }
 
 void PageTracker::GuestRead(PAddr addr, u32 size) {
     stats.guest_reads++;
+    const u64 end = static_cast<u64>(addr) + size;
+    if (held_writes == writes && addr >= held.first && end <= held.second) {
+        return;
+    }
     std::optional<u32> first;
     u32 last = 0;
     ForEachPage(addr, size, [&](u32 index) {
@@ -219,35 +226,25 @@ void PageTracker::GuestRead(PAddr addr, u32 size) {
     if (!first) {
         return;
     }
-    PAddr flush_addr = addr;
-    u32 flush_size = size;
-    if (size <= 8) {
-        // For an access this small, as the CPU makes them, the cache writes back the whole
-        // surface: the written bytes around it are taken too, so the next access does not wait.
-        const auto joins = [this](u32 lower, u32 upper) {
-            const Page& below = pages[lower];
-            const Page& above = pages[upper];
-            return Address(lower) + PageSize == Address(upper) && below.state == State::Dirty &&
-                   above.state == State::Dirty && below.dirty_end == PageSize &&
-                   above.dirty_begin == 0;
-        };
-        u32 low = *first;
-        u32 high = last;
-        while (low > 0 && joins(low - 1, low)) {
-            low--;
-        }
-        while (high + 1 < TotalPages && joins(high, high + 1)) {
-            high++;
-        }
-        flush_addr = std::min<PAddr>(addr, Address(low) + pages[low].dirty_begin);
-        const u64 end = std::max<u64>(static_cast<u64>(addr) + size,
-                                      static_cast<u64>(Address(high)) + pages[high].dirty_end);
-        flush_size = static_cast<u32>(end - flush_addr);
-    }
-    // The flush runs after all work queued before it, the page's writers included.
+    // The cache writes back what the read needs and returns how far around it memory then holds
+    // all the GPU wrote, so that the reads after it, as of a frame the CPU walks, do not wait.
+    held = {addr, end};
     stats.flushes++;
-    Wait(queue.Push(Work::Flush{flush_addr, flush_size, false}));
-    Superseded(flush_addr, flush_size, true);
+    Wait(queue.Push(Work::Flush{addr, size, false, &held}));
+    held_writes = writes;
+    u32 low = *first;
+    u32 high = last;
+    while (low > 0 && Address(low - 1) + PageSize == Address(low) &&
+           pages[low - 1].state == State::Dirty) {
+        low--;
+    }
+    while (high + 1 < TotalPages && Address(high) + PageSize == Address(high + 1) &&
+           pages[high + 1].state == State::Dirty) {
+        high++;
+    }
+    held.first = std::max<u64>(held.first, Address(low));
+    held.second = std::min<u64>(held.second, static_cast<u64>(Address(high)) + PageSize);
+    Superseded(static_cast<PAddr>(held.first), static_cast<u32>(held.second - held.first), true);
 }
 
 void PageTracker::Superseded(PAddr addr, u32 size, bool flushed) {
@@ -256,7 +253,10 @@ void PageTracker::Superseded(PAddr addr, u32 size, bool flushed) {
         if (page.state != State::Dirty) {
             return;
         }
-        const auto [begin, end] = BytesInPage(index, addr, size);
+        // Bytes outside the written range hold nothing of the GPU's.
+        const auto [first, last] = BytesInPage(index, addr, size);
+        const u16 begin = first <= page.dirty_begin ? 0 : first;
+        const u16 end = last >= page.dirty_end ? static_cast<u16>(PageSize) : last;
         const u64 blocks = page.dirty_blocks & FullBlocks(begin, end);
         page.dirty_blocks &= ~blocks;
         if (flushed) {
@@ -432,6 +432,7 @@ void PageTracker::PushWritesBeside() {
 
 void PageTracker::Clear() {
     pending_beside.clear();
+    writes++;
     std::optional<u32> run_first;
     u32 run_last = 0;
     for (u32 index = 0; index < TotalPages; ++index) {

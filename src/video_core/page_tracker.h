@@ -133,6 +133,10 @@ private:
     std::vector<Pica::MemoryRange> merged;
     PageCopies* copies = nullptr;
     Stats stats;
+    u64 writes = 0; ///< Counts the work queued that writes memory
+    // The range the last guest read found to hold all the GPU wrote, when writes was held_writes.
+    std::pair<u64, u64> held{};
+    u64 held_writes = 0;
 };
 
 } // namespace VideoCore

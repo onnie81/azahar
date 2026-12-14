@@ -8,6 +8,7 @@
 #include <atomic>
 #include <functional>
 #include <optional>
+#include <utility>
 #include "common/common_types.h"
 #include "video_core/rasterizer_cache/surface_debug.h"
 
@@ -48,6 +49,13 @@ public:
 
     /// Notify rasterizer that any caches of the specified region should be flushed to 3DS memory
     virtual void FlushRegion(PAddr addr, u32 size) = 0;
+
+    /// Writes back the caches of [addr, addr + size) for a guest read, and returns the range
+    /// [first, second) around it that then holds all the GPU wrote.
+    virtual std::pair<u64, u64> FlushForRead(PAddr addr, u32 size) {
+        FlushRegion(addr, size);
+        return {addr, static_cast<u64>(addr) + size};
+    }
 
     /// Notify rasterizer that any caches of the specified region should be invalidated
     virtual void InvalidateRegion(PAddr addr, u32 size) = 0;
