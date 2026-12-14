@@ -219,10 +219,35 @@ void PageTracker::GuestRead(PAddr addr, u32 size) {
     if (!first) {
         return;
     }
+    PAddr flush_addr = addr;
+    u32 flush_size = size;
+    if (size <= 8) {
+        // For an access this small, as the CPU makes them, the cache writes back the whole
+        // surface: the written bytes around it are taken too, so the next access does not wait.
+        const auto joins = [this](u32 lower, u32 upper) {
+            const Page& below = pages[lower];
+            const Page& above = pages[upper];
+            return Address(lower) + PageSize == Address(upper) && below.state == State::Dirty &&
+                   above.state == State::Dirty && below.dirty_end == PageSize &&
+                   above.dirty_begin == 0;
+        };
+        u32 low = *first;
+        u32 high = last;
+        while (low > 0 && joins(low - 1, low)) {
+            low--;
+        }
+        while (high + 1 < TotalPages && joins(high, high + 1)) {
+            high++;
+        }
+        flush_addr = std::min<PAddr>(addr, Address(low) + pages[low].dirty_begin);
+        const u64 end = std::max<u64>(static_cast<u64>(addr) + size,
+                                      static_cast<u64>(Address(high)) + pages[high].dirty_end);
+        flush_size = static_cast<u32>(end - flush_addr);
+    }
     // The flush runs after all work queued before it, the page's writers included.
     stats.flushes++;
-    Wait(queue.Push(Work::Flush{addr, size, false}));
-    Superseded(addr, size, true);
+    Wait(queue.Push(Work::Flush{flush_addr, flush_size, false}));
+    Superseded(flush_addr, flush_size, true);
 }
 
 void PageTracker::Superseded(PAddr addr, u32 size, bool flushed) {
