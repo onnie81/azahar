@@ -353,10 +353,15 @@ void PageTracker::GuestWrite(PAddr addr, u32 size) {
         AddBeside(addr, size);
         return;
     }
-    // The blocks written are no longer the GPU's.
-    const PAddr start = addr & ~(BlockSize - 1);
-    const u32 length = static_cast<u32>(
+    // The blocks written are no longer the GPU's. A write as small as the CPU makes takes the
+    // whole pages, as the cache drops the surfaces it touches, so the next writes do not trap.
+    PAddr start = addr & ~(BlockSize - 1);
+    u32 length = static_cast<u32>(
         ((static_cast<u64>(addr) + size + BlockSize - 1) & ~u64{BlockSize - 1}) - start);
+    if (size <= 8 && Address(last) == Address(*first) + (last - *first) * PageSize) {
+        start = Address(*first);
+        length = (last - *first + 1) * PageSize;
+    }
     if (copies != nullptr && last_reader > queue.Completed()) {
         stats.invalidates++;
         stats.copied_pages += last - *first + 1;
@@ -372,7 +377,7 @@ void PageTracker::GuestWrite(PAddr addr, u32 size) {
     for (u32 index = *first; index <= last; ++index) {
         Page& page = pages[index];
         if (page.state == State::Shared) {
-            const auto [begin, end] = BytesInPage(index, addr, size);
+            const auto [begin, end] = BytesInPage(index, start, length);
             page.read_blocks &= ~Blocks(begin, end);
         }
         if (page.state != State::Shared || page.read_blocks != 0) {
