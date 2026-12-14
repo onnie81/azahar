@@ -5,7 +5,8 @@
 #version 450 core
 
 // Moves guest memory words from the staged rows of one 32-bit surface into the staged rows of
-// another, each pixel found through its guest address, as a readback and an upload would.
+// another, each pixel found through its guest address, as a readback and an upload would. The
+// destination can also be an 8- or 16-bit texture format kept as RGBA8, decoded as uploads do.
 
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 
@@ -15,6 +16,21 @@ layout(binding = 2) buffer Staging {
 
 #define FORMAT_D24S8 1u
 #define FORMAT_LINEAR 2u
+#define KIND_A8 1u
+#define KIND_I8 2u
+#define KIND_IA4 3u
+#define KIND_IA8 4u
+#define KIND_RG8 5u
+
+uint Kind(uint format) {
+    return format >> 4;
+}
+
+// log2 of the guest bytes of one texel
+uint TexelShift(uint format) {
+    const uint kind = Kind(format);
+    return kind == 0u ? 2u : (kind >= KIND_IA8 ? 1u : 0u);
+}
 
 layout(push_constant, std430) uniform Info {
     uint start;
@@ -38,16 +54,37 @@ layout(push_constant, std430) uniform Info {
 // The staged texel of a byte offset into a 32-bit surface. Guest rows run from the start of
 // memory; a tiled surface's host rows from the other end, a linear one's in the same order.
 uint StagedTexel(uint offset, uint width, uint height, uint first_row, uint format) {
+    const uint shift = TexelShift(format);
     if ((format & FORMAT_LINEAR) != 0u) {
-        const uint w = offset >> 2;
+        const uint w = offset >> shift;
         return (w / width - first_row) * width + w % width;
     }
-    const uint tile = offset >> 8;
-    const uint m = (offset >> 2) & 63u;
+    const uint tile = offset >> (6u + shift);
+    const uint m = (offset >> shift) & 63u;
     const uint tiles_per_row = width >> 3;
     const uint x = ((tile % tiles_per_row) << 3) | (m & 1u) | ((m >> 1) & 2u) | ((m >> 2) & 4u);
     const uint y = ((tile / tiles_per_row) << 3) | ((m >> 1) & 1u) | ((m >> 2) & 2u) | ((m >> 3) & 4u);
     return (height - 1u - y - first_row) * width + x;
+}
+
+// The RGBA8 texel an upload decodes texel k of a guest word into, R in the low byte.
+uint DecodeTexel(uint kind, uint word, uint k) {
+    if (kind == KIND_IA8 || kind == KIND_RG8) {
+        const uint b0 = (word >> (k * 16u)) & 0xFFu;
+        const uint b1 = (word >> (k * 16u + 8u)) & 0xFFu;
+        return kind == KIND_IA8 ? (b1 | (b1 << 8) | (b1 << 16) | (b0 << 24))
+                                : (b1 | (b0 << 8) | 0xFF000000u);
+    }
+    const uint b = (word >> (k * 8u)) & 0xFFu;
+    if (kind == KIND_A8) {
+        return b << 24;
+    }
+    if (kind == KIND_I8) {
+        return b | (b << 8) | (b << 16) | 0xFF000000u;
+    }
+    const uint i = (b >> 4) * 17u;
+    const uint a = (b & 15u) * 17u;
+    return i | (i << 8) | (i << 16) | (a << 24);
 }
 
 uint SwapBytes(uint v) {
@@ -70,6 +107,16 @@ void main() {
         word = (staging.words[src_base + s] & 0xFFFFFFu) | (stencil << 24);
     }
 
+    const uint kind = Kind(dst_format);
+    if (kind != 0u) {
+        const uint shift = TexelShift(dst_format);
+        for (uint k = 0u; k < (4u >> shift); ++k) {
+            const uint t = StagedTexel(addr + (k << shift) - dst_addr, dst_width, dst_height,
+                                       dst_first_row, dst_format);
+            staging.words[dst_base + t] = DecodeTexel(kind, word, k);
+        }
+        return;
+    }
     const uint d = StagedTexel(addr - dst_addr, dst_width, dst_height, dst_first_row, dst_format);
     if ((dst_format & FORMAT_D24S8) == 0u) {
         staging.words[dst_base + d] = SwapBytes(word);
