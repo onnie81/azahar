@@ -1633,6 +1633,7 @@ void RasterizerCache<T>::ClearAll(bool flush) {
     // Remove the whole cache without really looking at it.
     dirty_regions.clear();
     page_table.clear();
+    SurfaceBase::state_epoch++;
 }
 
 template <class T>
@@ -1682,7 +1683,10 @@ void RasterizerCache<T>::FlushRegion(PAddr addr, u32 size, SurfaceId flush_surfa
     }
 
     // Reset dirty regions
-    dirty_regions -= flushed_intervals;
+    if (!flushed_intervals.empty()) {
+        dirty_regions -= flushed_intervals;
+        SurfaceBase::state_epoch++;
+    }
 }
 
 template <class T>
@@ -1757,10 +1761,35 @@ void RasterizerCache<T>::InvalidateRegion(PAddr addr, u32 size, SurfaceId region
     } else {
         dirty_regions.erase(invalid_interval);
     }
+    SurfaceBase::state_epoch++;
 
     for (const SurfaceId surface_id : remove_surfaces) {
         UnregisterSurface(surface_id);
     }
+}
+
+template <class T>
+void RasterizerCache<T>::InvalidateTargets(const std::array<TargetWrite, 2>& writes) {
+    bool repeat = writes == last_target_writes && SurfaceBase::state_epoch == last_target_epoch;
+#ifdef ENABLE_SURFACE_VIEWER
+    repeat &= !debug_tracking;
+#endif
+    if (repeat) {
+        // The draw still changed what the surfaces hold, as texture cube faces need to know
+        for (const TargetWrite& write : writes) {
+            if (write.surface_id) {
+                slot_surfaces[write.surface_id].modification_tick++;
+            }
+        }
+        return;
+    }
+    for (const TargetWrite& write : writes) {
+        if (write.surface_id) {
+            InvalidateRegion(write.addr, write.size, write.surface_id);
+        }
+    }
+    last_target_writes = writes;
+    last_target_epoch = SurfaceBase::state_epoch;
 }
 
 template <class T>
@@ -1826,6 +1855,7 @@ void RasterizerCache<T>::RegisterSurface(SurfaceId surface_id) {
 
     surface.flags |= SurfaceFlagBits::Registered;
     RecordDebugOp(SurfaceOp::Register, surface.addr, surface.end, &surface);
+    SurfaceBase::state_epoch++;
     ForEachPage(surface.addr, surface.size,
                 [this, surface_id](u64 page) { page_table[page].push_back(surface_id); });
 }
@@ -1838,6 +1868,7 @@ void RasterizerCache<T>::UnregisterSurface(SurfaceId surface_id) {
 
     surface.flags &= ~SurfaceFlagBits::Registered;
     RecordDebugOp(SurfaceOp::Unregister, surface.addr, surface.end, &surface);
+    SurfaceBase::state_epoch++;
     ForEachPage(surface.addr, surface.size, [this, surface_id](u64 page) {
         const auto page_it = page_table.find(page);
         if (page_it == page_table.end()) {

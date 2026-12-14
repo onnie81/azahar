@@ -144,19 +144,18 @@ public:
 
     ~FramebufferHelper() {
         const Common::Rectangle draw_rect_unscaled{draw_rect / fb->Scale()};
-        const auto invalidate = [&](SurfaceId surface_id, u32 level) {
+        const auto write = [&](SurfaceId surface_id, u32 level) {
+            using TargetWrite = typename RasterizerCache<T>::TargetWrite;
+            if (!surface_id) {
+                return TargetWrite{};
+            }
             const auto& surface = res_cache->GetSurface(surface_id);
             const SurfaceInterval interval = surface.GetSubRectInterval(draw_rect_unscaled, level);
-            const PAddr addr = boost::icl::first(interval);
-            const u32 size = boost::icl::length(interval);
-            res_cache->InvalidateRegion(addr, size, surface_id);
+            return TargetWrite{boost::icl::first(interval),
+                               static_cast<u32>(boost::icl::length(interval)), surface_id};
         };
-        if (fb->color_id) {
-            invalidate(fb->color_id, fb->color_level);
-        }
-        if (fb->depth_id) {
-            invalidate(fb->depth_id, fb->depth_level);
-        }
+        res_cache->InvalidateTargets(
+            {write(fb->color_id, fb->color_level), write(fb->depth_id, fb->depth_level)});
         res_cache->EndDebugDraw();
     }
 

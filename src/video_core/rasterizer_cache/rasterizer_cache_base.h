@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include <array>
 #include <deque>
 #include <functional>
 #include <list>
@@ -134,6 +135,17 @@ public:
 
     /// Mark region as being invalidated by region_owner (nullptr if 3DS memory)
     void InvalidateRegion(PAddr addr, u32 size, SurfaceId region_owner = {});
+
+    /// What a draw wrote to one of its framebuffer surfaces.
+    struct TargetWrite {
+        PAddr addr;
+        u32 size;
+        SurfaceId surface_id;
+        bool operator==(const TargetWrite&) const = default;
+    };
+
+    /// Invalidates what a draw wrote, unless the last draw wrote the same and nothing changed.
+    void InvalidateTargets(const std::array<TargetWrite, 2>& writes);
 
     /// Flush all cached resources tracked by this cache manager
     void FlushAll();
@@ -430,6 +442,8 @@ private:
     Settings::TextureFilter filter;
     bool dump_textures;
     bool use_custom_textures;
+    std::array<TargetWrite, 2> last_target_writes{};
+    u64 last_target_epoch = ~u64{0};
 #ifdef ENABLE_SURFACE_VIEWER
     struct OpenDebugOp {
         SurfaceOpRecord record;
