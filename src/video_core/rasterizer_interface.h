@@ -59,6 +59,19 @@ public:
     /// Removes as much state as possible from the rasterizer in preparation for a save/load state
     virtual void ClearAll(bool flush) = 0;
 
+    /**
+     * A GSP DMA from memory the GPU wrote: downloads the source without waiting for the GPU, and
+     * writes the source and destination memory once something needs them. Returns false when
+     * the copy has to be done now.
+     */
+    virtual bool DeferDmaCopy([[maybe_unused]] PAddr src, [[maybe_unused]] PAddr dst,
+                              [[maybe_unused]] u32 size) {
+        return false;
+    }
+
+    /// Writes all deferred downloads to memory.
+    virtual void CompleteDownloads() {}
+
     /// Attempt to use a faster method to perform a display transfer with is_texture_copy = 0
     virtual bool AccelerateDisplayTransfer(const Pica::DisplayTransferConfig&) {
         return false;

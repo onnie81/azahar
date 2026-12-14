@@ -40,6 +40,9 @@ public:
     /// Ensures that "size" bytes of memory are available to the GPU, potentially recording a copy.
     void Commit(u32 size);
 
+    /// Makes what the GPU wrote to [offset, offset + size) visible to the host.
+    void InvalidateRange(u32 offset, u32 size);
+
     vk::Buffer Handle() const noexcept {
         return buffer;
     }

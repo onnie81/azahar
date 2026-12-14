@@ -67,6 +67,13 @@ struct StagingData {
     std::span<u8> mapped;
 };
 
+/// A download the GPU finishes later, read once it is done.
+struct DeferredStaging {
+    std::span<u8> mapped;
+    u32 offset;
+    u64 tick;
+};
+
 class SurfaceParams;
 struct FramebufferParams;
 
