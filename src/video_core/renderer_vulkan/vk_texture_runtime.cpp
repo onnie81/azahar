@@ -181,6 +181,7 @@ vk::ImageSubresourceRange MakeSubresourceRange(vk::ImageAspectFlags aspect, u32 
 
 constexpr u64 UPLOAD_BUFFER_SIZE = 512_MiB;
 constexpr u64 DOWNLOAD_BUFFER_SIZE = 16_MiB;
+constexpr u64 DEFERRED_BUFFER_SIZE = 8_MiB;
 
 } // Anonymous namespace
 
@@ -319,6 +320,8 @@ TextureRuntime::TextureRuntime(const Instance& instance, Scheduler& scheduler,
                           vk::BufferUsageFlagBits::eTransferSrc |
                           vk::BufferUsageFlagBits::eStorageBuffer,
                       DOWNLOAD_BUFFER_SIZE, BufferType::Download},
+      deferred_buffer{instance, scheduler, vk::BufferUsageFlagBits::eTransferDst,
+                      DEFERRED_BUFFER_SIZE, BufferType::Download},
       num_swapchain_images{num_swapchain_images_} {}
 
 TextureRuntime::~TextureRuntime() = default;
@@ -331,6 +334,41 @@ VideoCore::StagingData TextureRuntime::FindStaging(u32 size, bool upload) {
         .offset = offset,
         .mapped = std::span{data, size},
     };
+}
+
+VideoCore::DeferredStaging TextureRuntime::DeferDownload(const VideoCore::StagingData& staging) {
+    const auto [data, offset, invalidate] = deferred_buffer.Map(staging.size, 16);
+    scheduler.Record([src = download_buffer.Handle(), dst = deferred_buffer.Handle(),
+                      src_offset = staging.offset, dst_offset = offset,
+                      size = staging.size](vk::CommandBuffer cmdbuf) {
+        const vk::MemoryBarrier to_copy = {
+            .srcAccessMask = vk::AccessFlagBits::eTransferWrite,
+            .dstAccessMask = vk::AccessFlagBits::eTransferRead,
+        };
+        cmdbuf.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer,
+                               vk::PipelineStageFlagBits::eTransfer, {}, to_copy, {}, {});
+        cmdbuf.copyBuffer(src, dst, vk::BufferCopy{src_offset, dst_offset, size});
+        const vk::MemoryBarrier to_host = {
+            .srcAccessMask = vk::AccessFlagBits::eTransferWrite,
+            .dstAccessMask = vk::AccessFlagBits::eHostRead,
+        };
+        cmdbuf.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer,
+                               vk::PipelineStageFlagBits::eHost, {}, to_host, {}, {});
+    });
+    deferred_buffer.Commit(staging.size);
+    return VideoCore::DeferredStaging{
+        .mapped = std::span{data, staging.size},
+        .offset = offset,
+        .tick = scheduler.CurrentTick(),
+    };
+}
+
+std::span<u8> TextureRuntime::WaitDeferred(const VideoCore::DeferredStaging& staging) {
+    if (!scheduler.IsFree(staging.tick)) {
+        scheduler.Wait(staging.tick);
+    }
+    deferred_buffer.InvalidateRange(staging.offset, static_cast<u32>(staging.mapped.size()));
+    return staging.mapped;
 }
 
 u64 TextureRuntime::GetResourceTick() {

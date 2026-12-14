@@ -54,6 +54,8 @@ public:
     void FlushAll() override;
     void FlushRegion(PAddr addr, u32 size) override;
     void InvalidateRegion(PAddr addr, u32 size) override;
+    bool DeferDmaCopy(PAddr src, PAddr dst, u32 size) override;
+    void CompleteDownloads() override;
     void FlushAndInvalidateRegion(PAddr addr, u32 size) override;
     void ClearAll(bool flush) override;
 #ifdef ENABLE_SURFACE_VIEWER

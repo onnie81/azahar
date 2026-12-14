@@ -2,6 +2,7 @@
 // Licensed under GPLv3 or any later version
 // Refer to the LICENSE.txt file included.
 
+#include <limits>
 #include <cstddef>
 #include <cstring>
 #include <memory>
@@ -1061,6 +1062,14 @@ void RasterizerVulkan::FlushRegion(PAddr addr, u32 size) {
 
 void RasterizerVulkan::InvalidateRegion(PAddr addr, u32 size) {
     res_cache.InvalidateRegion(addr, size);
+}
+
+bool RasterizerVulkan::DeferDmaCopy(PAddr src, PAddr dst, u32 size) {
+    return res_cache.DeferDmaCopy(src, dst, size);
+}
+
+void RasterizerVulkan::CompleteDownloads() {
+    res_cache.CompleteDownloads(0, std::numeric_limits<u32>::max());
 }
 
 void RasterizerVulkan::FlushAndInvalidateRegion(PAddr addr, u32 size) {

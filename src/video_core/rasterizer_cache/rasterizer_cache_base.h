@@ -21,6 +21,7 @@
 #include "video_core/rasterizer_cache/surface_debug.h"
 #include "video_core/rasterizer_cache/surface_params.h"
 #include "video_core/rasterizer_cache/texture_cube.h"
+#include "video_core/rasterizer_cache/utils.h"
 
 namespace Memory {
 class MemorySystem;
@@ -146,6 +147,15 @@ public:
 
     /// Invalidates what a draw wrote, unless the last draw wrote the same and nothing changed.
     void InvalidateTargets(const std::array<TargetWrite, 2>& writes);
+
+    /**
+     * A GSP DMA whose source one surface owns entirely: downloads it without waiting and writes
+     * the source and destination when something needs them. False when it does not apply.
+     */
+    bool DeferDmaCopy(PAddr src, PAddr dst, u32 size);
+
+    /// Writes the deferred downloads that touch the range to memory, and those before them.
+    void CompleteDownloads(PAddr addr, u32 size);
 
     /// Flush all cached resources tracked by this cache manager
     void FlushAll();
@@ -442,6 +452,17 @@ private:
     Settings::TextureFilter filter;
     bool dump_textures;
     bool use_custom_textures;
+    struct PendingDownload {
+        SurfaceParams flush_info;
+        PAddr start;
+        PAddr end;
+        PAddr copy_to;
+        DeferredStaging staging;
+        bool needs_conversion;
+    };
+    std::deque<PendingDownload> pending_downloads;
+    u64 pending_bytes = 0;
+
     std::array<TargetWrite, 2> last_target_writes{};
     u64 last_target_epoch = ~u64{0};
     /// The last framebuffer lookup, reused while its registers and the cache stay the same.

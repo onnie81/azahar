@@ -177,6 +177,20 @@ void StreamBuffer::Commit(u32 size) {
     watch.tick = scheduler.CurrentTick();
 }
 
+void StreamBuffer::InvalidateRange(u32 range_offset, u32 size) {
+    if (is_coherent) {
+        return;
+    }
+    const u64 atom = instance.NonCoherentAtomSize();
+    const u64 begin = Common::AlignDown<u64>(range_offset, atom);
+    const u64 end = std::min<u64>(Common::AlignUp<u64>(range_offset + size, atom), stream_buffer_size);
+    device.invalidateMappedMemoryRanges(vk::MappedMemoryRange{
+        .memory = memory,
+        .offset = begin,
+        .size = end - begin,
+    });
+}
+
 void StreamBuffer::CreateBuffers(u64 preferred_size) {
     const vk::Device device = instance.GetDevice();
     const auto memory_properties = instance.GetPhysicalDevice().getMemoryProperties();
