@@ -309,6 +309,11 @@ private:
     template <typename Func>
     void ForEachSurfaceInRegion(PAddr addr, std::size_t size, Func&& func);
 
+    /// A texture copy from guest memory into rows of a surface the GPU wrote: uploads the rows
+    /// instead of writing the surface back to copy around them.
+    bool TextureCopyFromMemory(const Pica::DisplayTransferConfig& config, u32 copy_size,
+                               u32 input_width, u32 input_gap, u32 output_width, u32 output_gap);
+
     /// Get the best surface match (and its match type) for the given flags
     template <MatchFlags find_flags>
     SurfaceId FindMatch(const SurfaceParams& params, ScaleMatch match_scale_type,
