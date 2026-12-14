@@ -6,6 +6,8 @@
 
 #include <bit>
 #include <mutex>
+#include <utility>
+#include <boost/container/small_vector.hpp>
 #include <boost/container/static_vector.hpp>
 
 #include "common/math_util.h"
@@ -81,6 +83,10 @@ public:
     /// Drops any deferred clear targeting the given image before it is destroyed
     void DiscardPendingClear(vk::Image image);
 
+    /// The draw to come samples the image. What passes write is made readable only before
+    /// something reads it: a draw that samples it, or anything recorded after EndRendering
+    void Sampled(vk::Image image);
+
     /// Returns the renderpass associated with the color-depth format pair
     vk::RenderPass GetRenderpass(VideoCore::PixelFormat color, VideoCore::PixelFormat depth,
                                  bool is_clear, u8 sample_count = 1);
@@ -111,6 +117,25 @@ private:
 
     /// Has the image be an attachment after what was done to it before
     void MakeAttachment(const PendingClear& clear);
+
+    struct Written {
+        vk::Image image;
+        vk::ImageAspectFlags aspect;
+        bool shadow;
+    };
+    static std::pair<vk::PipelineStageFlags, vk::AccessFlags> WriteScope(const Written& entry);
+    bool IsWritten(vk::Image image) const;
+
+    /// Lets shaders, transfers and passes read what passes wrote, and with after_reads orders
+    /// what comes next after the draws that sampled images too
+    void MakeReadable(bool after_reads = false);
+
+    /// Whether the framebuffer renders to an image a pass wrote or a draw sampled since the
+    /// last barrier
+    bool Reuses(const Framebuffer* framebuffer) const;
+
+    /// The images the draw samples are read
+    void Read();
 
     /// Returns the renderpass that clears the attachments asked for and loads the others
     vk::RenderPass GetRenderpass(VideoCore::PixelFormat color, VideoCore::PixelFormat depth,
@@ -143,6 +168,13 @@ private:
     std::array<PendingClear, 2> pending_clears{};
     RenderPass pass{};
     u32 num_draws{};
+    /// Images passes wrote since they were last made readable
+    boost::container::small_vector<Written, 8> written;
+    /// Images the draw to come samples, and whether one of them is written
+    boost::container::small_vector<vk::Image, 8> sampled;
+    bool sampled_written{};
+    /// Images draws sampled since the last barrier
+    boost::container::small_vector<vk::Image, 16> read;
 };
 
 } // namespace Vulkan

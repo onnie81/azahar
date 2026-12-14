@@ -124,7 +124,30 @@ bool SameValue(const vk::ClearValue& a, const vk::ClearValue& b, bool is_color) 
            static_cast<u8>(a.depthStencil.stencil) == static_cast<u8>(b.depthStencil.stencil);
 }
 
+vk::ImageSubresourceRange WholeImage(vk::ImageAspectFlags aspect) {
+    return {
+        .aspectMask = aspect,
+        .baseMipLevel = 0,
+        .levelCount = 1,
+        .baseArrayLayer = 0,
+        .layerCount = VK_REMAINING_ARRAY_LAYERS,
+    };
+}
+
 } // Anonymous namespace
+
+std::pair<vk::PipelineStageFlags, vk::AccessFlags> RenderManager::WriteScope(const Written& entry) {
+    if (!(entry.aspect & vk::ImageAspectFlagBits::eColor)) {
+        return {vk::PipelineStageFlagBits::eEarlyFragmentTests |
+                    vk::PipelineStageFlagBits::eLateFragmentTests,
+                vk::AccessFlagBits::eDepthStencilAttachmentWrite};
+    }
+    if (entry.shadow) {
+        return {vk::PipelineStageFlagBits::eFragmentShader, vk::AccessFlagBits::eShaderWrite};
+    }
+    return {vk::PipelineStageFlagBits::eColorAttachmentOutput,
+            vk::AccessFlagBits::eColorAttachmentWrite};
+}
 
 RenderManager::RenderManager(const Instance& instance, Scheduler& scheduler)
     : instance{instance}, scheduler{scheduler} {}
@@ -144,7 +167,12 @@ bool RenderManager::Covers(const Framebuffer* framebuffer, Common::Rectangle<u32
 
 bool RenderManager::BeginRendering(const Framebuffer* framebuffer,
                                    Common::Rectangle<u32> draw_rect) {
+    if (sampled_written) {
+        // The draw samples what an earlier pass wrote
+        EndPass();
+    }
     if (Covers(framebuffer, draw_rect)) {
+        Read();
         num_draws++;
         return pass.framebuffer != framebuffer->Handle();
     }
@@ -216,7 +244,23 @@ bool RenderManager::BeginRendering(const Framebuffer* framebuffer,
                                              (loads & 1) != 0, (loads & 2) != 0, 1);
         new_pass.do_clear = true;
     }
-    BeginRendering(new_pass);
+    // The pass that ends here, and clears done in passes of their own, may have written what
+    // the draw samples
+    const auto sample_written = [this] {
+        return std::any_of(sampled.begin(), sampled.end(),
+                           [this](vk::Image image) { return IsWritten(image); });
+    };
+    if (pass == new_pass && !sample_written()) {
+        num_draws++;
+    } else {
+        EndPass();
+        // A pass that loads what an earlier pass stored needs the full barrier on tilers too
+        if (sample_written() || Reuses(framebuffer)) {
+            MakeReadable(true);
+        }
+        BeginPass(new_pass);
+    }
+    Read();
     images = framebuffer->Images();
     aspects = framebuffer->Aspects();
     shadow_rendering = framebuffer->shadow_rendering;
@@ -352,6 +396,7 @@ void RenderManager::EndRendering() {
             FlushClear(pending);
         }
     }
+    MakeReadable();
 }
 
 void RenderManager::DiscardPendingClear(vk::Image image) {
@@ -363,6 +408,11 @@ void RenderManager::DiscardPendingClear(vk::Image image) {
             pending = {};
         }
     }
+    written.erase(std::remove_if(written.begin(), written.end(),
+                                 [image](const Written& entry) { return entry.image == image; }),
+                  written.end());
+    read.erase(std::remove(read.begin(), read.end(), image), read.end());
+    sampled.erase(std::remove(sampled.begin(), sampled.end(), image), sampled.end());
 }
 
 void RenderManager::EndPass() {
@@ -370,56 +420,37 @@ void RenderManager::EndPass() {
         return;
     }
 
-    scheduler.Record([images = images, aspects = aspects,
-                      shadow_rendering = shadow_rendering](vk::CommandBuffer cmdbuf) {
-        u32 num_barriers = 0;
-        vk::PipelineStageFlags pipeline_flags{};
-        vk::AccessFlags src_access_flags{};
-        std::array<vk::ImageMemoryBarrier, 4> barriers;
-        for (u32 i = 0; i < images.size(); i++) {
-            if (!images[i]) {
-                continue;
-            }
-            const bool is_color = static_cast<bool>(aspects[i] & vk::ImageAspectFlagBits::eColor);
-            if (is_color) {
-                pipeline_flags |= shadow_rendering
-                                      ? vk::PipelineStageFlagBits::eFragmentShader
-                                      : vk::PipelineStageFlagBits::eColorAttachmentOutput;
-                src_access_flags = shadow_rendering ? vk::AccessFlagBits::eShaderWrite
-                                                    : vk::AccessFlagBits::eColorAttachmentWrite;
-            } else {
-                pipeline_flags |= vk::PipelineStageFlagBits::eEarlyFragmentTests |
-                                  vk::PipelineStageFlagBits::eLateFragmentTests;
-                src_access_flags = vk::AccessFlagBits::eDepthStencilAttachmentWrite;
-            }
-            barriers[num_barriers++] = vk::ImageMemoryBarrier{
-                .srcAccessMask = src_access_flags,
-                .dstAccessMask =
-                    vk::AccessFlagBits::eShaderRead | vk::AccessFlagBits::eTransferRead,
-                .oldLayout = vk::ImageLayout::eGeneral,
-                .newLayout = vk::ImageLayout::eGeneral,
-                .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-                .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-                .image = images[i],
-                .subresourceRange{
-                    .aspectMask = aspects[i],
-                    .baseMipLevel = 0,
-                    .levelCount = 1,
-                    .baseArrayLayer = 0,
-                    .layerCount = VK_REMAINING_ARRAY_LAYERS,
-                },
+    scheduler.Record([](vk::CommandBuffer cmdbuf) { cmdbuf.endRenderPass(); });
+    if (std::none_of(images.begin(), images.end(), [](vk::Image image) { return image; })) {
+        // A pass begun from a render pass alone, such as a blit, does not say what it wrote
+        scheduler.Record([](vk::CommandBuffer cmdbuf) {
+            const vk::MemoryBarrier barrier = {
+                .srcAccessMask = vk::AccessFlagBits::eColorAttachmentWrite |
+                                 vk::AccessFlagBits::eDepthStencilAttachmentWrite,
+                .dstAccessMask = vk::AccessFlagBits::eShaderRead |
+                                 vk::AccessFlagBits::eTransferRead |
+                                 vk::AccessFlagBits::eColorAttachmentRead |
+                                 vk::AccessFlagBits::eColorAttachmentWrite |
+                                 vk::AccessFlagBits::eDepthStencilAttachmentRead |
+                                 vk::AccessFlagBits::eDepthStencilAttachmentWrite,
             };
+            cmdbuf.pipelineBarrier(vk::PipelineStageFlagBits::eColorAttachmentOutput |
+                                       vk::PipelineStageFlagBits::eEarlyFragmentTests |
+                                       vk::PipelineStageFlagBits::eLateFragmentTests,
+                                   vk::PipelineStageFlagBits::eFragmentShader |
+                                       vk::PipelineStageFlagBits::eComputeShader |
+                                       vk::PipelineStageFlagBits::eTransfer |
+                                       vk::PipelineStageFlagBits::eEarlyFragmentTests |
+                                       vk::PipelineStageFlagBits::eLateFragmentTests |
+                                       vk::PipelineStageFlagBits::eColorAttachmentOutput,
+                                   {}, barrier, {}, {});
+        });
+    }
+    for (u32 i = 0; i < images.size(); i++) {
+        if (images[i] && !IsWritten(images[i])) {
+            written.push_back({images[i], aspects[i], shadow_rendering});
         }
-        cmdbuf.endRenderPass();
-        if (num_barriers == 0) {
-            return;
-        }
-        cmdbuf.pipelineBarrier(pipeline_flags,
-                               vk::PipelineStageFlagBits::eFragmentShader |
-                                   vk::PipelineStageFlagBits::eTransfer,
-                               vk::DependencyFlagBits::eByRegion, 0, nullptr, 0, nullptr,
-                               num_barriers, barriers.data());
-    });
+    }
 
     // Reset state.
     pass.render_pass = VK_NULL_HANDLE;
@@ -435,6 +466,77 @@ void RenderManager::EndPass() {
         scheduler.Flush();
         num_draws = 0;
     }
+}
+
+bool RenderManager::IsWritten(vk::Image image) const {
+    return std::any_of(written.begin(), written.end(),
+                       [image](const Written& entry) { return entry.image == image; });
+}
+
+void RenderManager::Sampled(vk::Image image) {
+    if (!image) {
+        return;
+    }
+    sampled.push_back(image);
+    sampled_written |= IsWritten(image);
+}
+
+void RenderManager::Read() {
+    for (const vk::Image image : sampled) {
+        if (std::find(read.begin(), read.end(), image) == read.end()) {
+            read.push_back(image);
+        }
+    }
+    sampled.clear();
+}
+
+void RenderManager::MakeReadable(bool after_reads) {
+    sampled_written = false;
+    if (written.empty() && !(after_reads && !read.empty())) {
+        return;
+    }
+    read.clear();
+    scheduler.Record([written = written](vk::CommandBuffer cmdbuf) {
+        vk::PipelineStageFlags src_stages{vk::PipelineStageFlagBits::eFragmentShader};
+        boost::container::small_vector<vk::ImageMemoryBarrier, 8> barriers;
+        for (const Written& entry : written) {
+            const auto [stages, access] = WriteScope(entry);
+            const bool is_color = static_cast<bool>(entry.aspect & vk::ImageAspectFlagBits::eColor);
+            src_stages |= stages;
+            barriers.push_back(vk::ImageMemoryBarrier{
+                .srcAccessMask = access,
+                .dstAccessMask = vk::AccessFlagBits::eShaderRead |
+                                 vk::AccessFlagBits::eTransferRead |
+                                 (is_color ? vk::AccessFlagBits::eColorAttachmentRead |
+                                                 vk::AccessFlagBits::eColorAttachmentWrite
+                                           : vk::AccessFlagBits::eDepthStencilAttachmentRead |
+                                                 vk::AccessFlagBits::eDepthStencilAttachmentWrite),
+                .oldLayout = vk::ImageLayout::eGeneral,
+                .newLayout = vk::ImageLayout::eGeneral,
+                .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                .image = entry.image,
+                .subresourceRange = WholeImage(entry.aspect),
+            });
+        }
+        cmdbuf.pipelineBarrier(
+            src_stages,
+            vk::PipelineStageFlagBits::eFragmentShader | vk::PipelineStageFlagBits::eComputeShader |
+                vk::PipelineStageFlagBits::eTransfer |
+                vk::PipelineStageFlagBits::eEarlyFragmentTests |
+                vk::PipelineStageFlagBits::eLateFragmentTests |
+                vk::PipelineStageFlagBits::eColorAttachmentOutput,
+            {}, 0, nullptr, 0, nullptr, static_cast<u32>(barriers.size()), barriers.data());
+    });
+    written.clear();
+}
+
+bool RenderManager::Reuses(const Framebuffer* framebuffer) const {
+    const auto new_images = framebuffer->Images();
+    return std::any_of(new_images.begin(), new_images.end(), [this](vk::Image image) {
+        return image &&
+               (IsWritten(image) || std::find(read.begin(), read.end(), image) != read.end());
+    });
 }
 
 vk::RenderPass RenderManager::GetRenderpass(VideoCore::PixelFormat color,
