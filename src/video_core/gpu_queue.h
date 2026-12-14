@@ -58,6 +58,8 @@ struct Flush {
     PAddr addr;
     u32 size;
     bool invalidate;
+    /// For a guest read: set to the range around it that then holds all the GPU wrote.
+    std::pair<u64, u64>* held = nullptr;
 };
 
 /// The guest changed the range: the GPU's copies of it are stale.

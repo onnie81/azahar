@@ -12,6 +12,7 @@
 #include <span>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 #include <boost/icl/interval_map.hpp>
 #include <tsl/robin_map.h>
@@ -133,6 +134,10 @@ public:
 
     /// Write any cached resources overlapping the region back to memory (if dirty)
     void FlushRegion(PAddr addr, u32 size, SurfaceId flush_surface = {});
+
+    /// Writes back [addr, addr + size) for a guest read, and returns the range [first, second)
+    /// around it the cache then holds nothing unwritten of.
+    std::pair<u64, u64> FlushForRead(PAddr addr, u32 size);
 
     /// Mark region as being invalidated by region_owner (nullptr if 3DS memory)
     void InvalidateRegion(PAddr addr, u32 size, SurfaceId region_owner = {});

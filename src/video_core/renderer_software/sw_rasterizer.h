@@ -29,6 +29,9 @@ public:
     void DrawTriangles() override {}
     void FlushAll() override {}
     void FlushRegion(PAddr addr, u32 size) override {}
+    std::pair<u64, u64> FlushForRead(PAddr addr, u32 size) override {
+        return {0, u64{1} << 32};
+    }
     void InvalidateRegion(PAddr addr, u32 size) override {}
     void FlushAndInvalidateRegion(PAddr addr, u32 size) override {}
     void ClearAll(bool flush) override {}
