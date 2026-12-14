@@ -1166,6 +1166,7 @@ struct StagedRows {
     u32 offset;
     u32 texels;
     bool depth;
+    bool depth_only = false;
 
     u32 Bytes() const {
         return texels * 4 + (depth ? Common::AlignUp(texels, 4u) : 0);
@@ -1192,6 +1193,8 @@ void AddRowCopies(boost::container::static_vector<vk::BufferImageCopy, 2>& copie
     if (rows.depth) {
         copies.push_back(copy(vk::ImageAspectFlagBits::eDepth, rows.offset));
         copies.push_back(copy(vk::ImageAspectFlagBits::eStencil, rows.offset + rows.texels * 4));
+    } else if (rows.depth_only) {
+        copies.push_back(copy(vk::ImageAspectFlagBits::eDepth, rows.offset));
     } else {
         copies.push_back(copy(vk::ImageAspectFlagBits::eColor, rows.offset));
     }
@@ -1214,6 +1217,8 @@ u32 GuestWordsKind(PixelFormat format) {
         return 4;
     case PixelFormat::RG8:
         return 5;
+    case PixelFormat::D24:
+        return 6;
     default:
         return 0;
     }
@@ -1231,7 +1236,8 @@ void BlitHelper::GuestWords(Surface& source, Surface& dest, vk::Buffer buffer, u
     const bool dst_depth = dest.pixel_format == PixelFormat::D24S8;
     const StagedRows src_rows{buffer_offset, source.width * copy.src_rows, src_depth};
     const StagedRows dst_rows{Common::AlignUp(src_rows.offset + src_rows.Bytes(), 16u),
-                              dest.width * copy.dst_rows, dst_depth};
+                              dest.width * copy.dst_rows, dst_depth,
+                              dest.pixel_format == PixelFormat::D24};
     const u32 alignment = static_cast<u32>(instance.StorageMinAlignment());
     const u32 binding_offset = Common::AlignDown(buffer_offset, alignment);
     const u32 binding_end = dst_rows.offset + dst_rows.Bytes();
