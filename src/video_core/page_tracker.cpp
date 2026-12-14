@@ -124,6 +124,11 @@ bool PageTracker::WrittenBytes(u32 index, PAddr addr, u32 size) const {
            (page.dirty_blocks & Blocks(begin, end)) != 0;
 }
 
+bool PageTracker::ReadBytes(u32 index, PAddr addr, u32 size) const {
+    const auto [begin, end] = BytesInPage(index, addr, size);
+    return (pages[index].read_blocks & Blocks(begin, end)) != 0;
+}
+
 template <typename F>
 void PageTracker::ForEachPage(PAddr addr, u32 size, F&& f) {
     if (size == 0) {
@@ -160,9 +165,9 @@ void PageTracker::Queued(const Pica::Footprint& footprint, u64 seq) {
             ForEachPage(range.addr, range.size, [&](u32 index) {
                 Page& page = pages[index];
                 const bool newly_trapped = page.state == State::Clean;
+                const auto [begin, end] = BytesInPage(index, range.addr, range.size);
                 if (state == State::Dirty) {
                     page.last_write = seq;
-                    const auto [begin, end] = BytesInPage(index, range.addr, range.size);
                     if (page.state != State::Dirty) {
                         page.dirty_blocks = Blocks(begin, end);
                         page.dirty_begin = begin;
@@ -174,6 +179,7 @@ void PageTracker::Queued(const Pica::Footprint& footprint, u64 seq) {
                     }
                 } else {
                     page.last_read = std::max(page.last_read, seq);
+                    page.read_blocks |= Blocks(begin, end);
                 }
                 if (page.state < state) {
                     page.state = state;
@@ -216,21 +222,34 @@ void PageTracker::GuestRead(PAddr addr, u32 size) {
     // The flush runs after all work queued before it, the page's writers included.
     stats.flushes++;
     Wait(queue.Push(Work::Flush{addr, size, false}));
-    Superseded(addr, size);
+    Superseded(addr, size, true);
 }
 
-void PageTracker::Superseded(PAddr addr, u32 size) {
+void PageTracker::Superseded(PAddr addr, u32 size, bool flushed) {
     ForEachPage(addr, size, [&](u32 index) {
         Page& page = pages[index];
         if (page.state != State::Dirty) {
             return;
         }
         const auto [begin, end] = BytesInPage(index, addr, size);
-        page.dirty_blocks &= ~FullBlocks(begin, end);
-        if (page.dirty_blocks == 0) {
-            page.state = State::Shared;
+        const u64 blocks = page.dirty_blocks & FullBlocks(begin, end);
+        page.dirty_blocks &= ~blocks;
+        if (flushed) {
+            page.read_blocks |= blocks;
+        }
+        if (page.dirty_blocks != 0) {
+            return;
+        }
+        page.state = State::Shared;
+        if (page.read_blocks == 0) {
+            Untrap(index);
         }
     });
+}
+
+void PageTracker::Untrap(u32 index) {
+    pages[index].state = State::Clean;
+    SetTrapped(index, index, false);
 }
 
 bool PageTracker::HasDirty(PAddr addr, u32 size) {
@@ -246,20 +265,27 @@ void PageTracker::GuestWrite(PAddr addr, u32 size) {
     bool dirty = false;
     bool beside = false;
     u64 last_reader = 0;
+    bool trapped = false;
     ForEachPage(addr, size, [&](u32 index) {
         const Page& page = pages[index];
         if (page.state == State::Clean) {
+            return;
+        }
+        trapped = true;
+        const bool written = WrittenBytes(index, addr, size);
+        if (!written && !ReadBytes(index, addr, size)) {
             return;
         }
         if (!first) {
             first = index;
         }
         last = index;
-        dirty |= WrittenBytes(index, addr, size);
+        dirty |= written;
         beside |= page.state == State::Dirty;
         last_reader = std::max(last_reader, page.last_read);
     });
     if (!first) {
+        stats.writes_elsewhere += trapped;
         return;
     }
     if (beside) {
@@ -269,8 +295,8 @@ void PageTracker::GuestWrite(PAddr addr, u32 size) {
         if (dirty) {
             // Work queued before the write could still flush the GPU's bytes over the guest's.
             Wait(queue.Queued());
-            Superseded(addr, size);
             AddBeside(addr, size);
+            Superseded(addr, size, false);
             return;
         }
         if (copies == nullptr || last_reader <= queue.Completed()) {
@@ -302,11 +328,13 @@ void PageTracker::GuestWrite(PAddr addr, u32 size) {
         AddBeside(addr, size);
         return;
     }
-    const PAddr start = Address(*first);
-    const u32 length = (last - *first + 1) * PageSize;
+    // The blocks written are no longer the GPU's.
+    const PAddr start = addr & ~(BlockSize - 1);
+    const u32 length = static_cast<u32>(
+        ((static_cast<u64>(addr) + size + BlockSize - 1) & ~u64{BlockSize - 1}) - start);
     if (copies != nullptr && last_reader > queue.Completed()) {
         stats.invalidates++;
-        stats.copied_pages += length / PageSize;
+        stats.copied_pages += last - *first + 1;
         const u64 seq = queue.Push(Work::Invalidate{start, length});
         copies->Add(start, {memory.GetPhysicalPointer(start), length}, seq);
     } else {
@@ -318,7 +346,11 @@ void PageTracker::GuestWrite(PAddr addr, u32 size) {
     u32 run_last = 0;
     for (u32 index = *first; index <= last; ++index) {
         Page& page = pages[index];
-        if (page.state == State::Clean) {
+        if (page.state == State::Shared) {
+            const auto [begin, end] = BytesInPage(index, addr, size);
+            page.read_blocks &= ~Blocks(begin, end);
+        }
+        if (page.state != State::Shared || page.read_blocks != 0) {
             if (run_first) {
                 SetTrapped(*run_first, run_last, false);
                 run_first.reset();
