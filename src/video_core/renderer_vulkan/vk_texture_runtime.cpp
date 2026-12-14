@@ -577,16 +577,17 @@ struct GuestRows {
     u32 rows;
 };
 
-// The host rows of a 32-bit surface that hold the guest words [start, end). A tiled surface's
-// rows are stored bottom up, a linear one's top down.
+// The host rows of a surface that hold the guest words [start, end). A tiled surface's rows are
+// stored bottom up, a linear one's top down.
 GuestRows RowsOf(const Surface& surface, PAddr start, PAddr end) {
+    const u32 bytes = surface.GetFormatBpp() / 8;
     if (!surface.is_tiled) {
-        const u32 row = surface.width * 4;
+        const u32 row = surface.width * bytes;
         const u32 first_row = (start - surface.addr) / row;
         const u32 end_row = (end - surface.addr + row - 1) / row;
         return {first_row, end_row - first_row};
     }
-    const u32 tile_row = surface.width * 8 * 4;
+    const u32 tile_row = surface.width * 8 * bytes;
     const u32 first_tile_row = (start - surface.addr) / tile_row;
     const u32 end_tile_row = (end - surface.addr + tile_row - 1) / tile_row;
     return {surface.height - end_tile_row * 8, (end_tile_row - first_tile_row) * 8};
@@ -596,17 +597,24 @@ GuestRows RowsOf(const Surface& surface, PAddr start, PAddr end) {
 
 bool TextureRuntime::CanCopyGuestWords(const Surface& source, const Surface& dest, PAddr start,
                                        PAddr end) const {
-    const auto supported = [&](const Surface& surface) {
-        const bool format = surface.pixel_format == PixelFormat::RGBA8 ||
-                            (surface.pixel_format == PixelFormat::D24S8 &&
-                             surface.traits.native == vk::Format::eD24UnormS8Uint);
-        return format && start >= surface.addr &&
-               end <= surface.addr + surface.width * surface.height * 4 &&
+    const auto supported = [&](const Surface& surface, bool as_dest) {
+        const PixelFormat format = surface.pixel_format;
+        const bool word_format =
+            format == PixelFormat::RGBA8 ||
+            (format == PixelFormat::D24S8 && surface.traits.native == vk::Format::eD24UnormS8Uint);
+        const bool texture_format =
+            as_dest &&
+            (format == PixelFormat::A8 || format == PixelFormat::I8 ||
+             format == PixelFormat::IA4 || format == PixelFormat::IA8 ||
+             format == PixelFormat::RG8) &&
+            surface.traits.native == vk::Format::eR8G8B8A8Unorm && !surface.traits.needs_conversion;
+        return (word_format || texture_format) && start >= surface.addr &&
+               end <= surface.addr + surface.width * surface.height * surface.GetFormatBpp() / 8 &&
                surface.width == surface.stride && surface.res_scale == 1 &&
                surface.sample_count == 1;
     };
-    return start % 4 == 0 && end % 4 == 0 && start < end && supported(source) &&
-           supported(dest) && source.Image() != dest.Image();
+    return start % 4 == 0 && end % 4 == 0 && start < end && supported(source, false) &&
+           supported(dest, true) && source.Image() != dest.Image();
 }
 
 void TextureRuntime::CopyGuestWords(Surface& source, Surface& dest, PAddr start, PAddr end) {
