@@ -1199,6 +1199,28 @@ void AddRowCopies(boost::container::static_vector<vk::BufferImageCopy, 2>& copie
 
 } // Anonymous namespace
 
+namespace {
+
+// The texture format a GuestWords destination is decoded as, 0 for the 32-bit ones
+u32 GuestWordsKind(PixelFormat format) {
+    switch (format) {
+    case PixelFormat::A8:
+        return 1;
+    case PixelFormat::I8:
+        return 2;
+    case PixelFormat::IA4:
+        return 3;
+    case PixelFormat::IA8:
+        return 4;
+    case PixelFormat::RG8:
+        return 5;
+    default:
+        return 0;
+    }
+}
+
+} // Anonymous namespace
+
 u32 BlitHelper::GuestWordsStaging(const GuestWordsCopy& copy, u32 src_width, u32 dst_width) {
     return src_width * copy.src_rows * 5 + dst_width * copy.dst_rows * 5 + 16;
 }
@@ -1236,7 +1258,8 @@ void BlitHelper::GuestWords(Surface& source, Surface& dest, vk::Buffer buffer, u
         .dst_first_row = copy.dst_first_row,
         .dst_base = word(dst_rows.offset),
         .dst_stencil_base = word(dst_rows.offset + dst_rows.texels * 4),
-        .dst_format = (dst_depth ? 1u : 0u) | (dest.is_tiled ? 0u : 2u),
+        .dst_format = (dst_depth ? 1u : 0u) | (dest.is_tiled ? 0u : 2u) |
+                      (GuestWordsKind(dest.pixel_format) << 4),
     };
 
     const auto descriptor_set = compute_buffer_provider.Commit();
