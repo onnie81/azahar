@@ -277,7 +277,8 @@ bool RasterizerCache<T>::AccelerateTextureCopy(const Pica::DisplayTransferConfig
 
     const auto [src_surface_id, src_rect] = GetTexCopySurface(src_params);
     if (!src_surface_id) {
-        return false;
+        return TextureCopyFromMemory(config, copy_size, input_width, input_gap, output_width,
+                                     output_gap);
     }
 
     const SurfaceParams src_info = slot_surfaces[src_surface_id];
@@ -966,6 +967,94 @@ FramebufferHelper<T> RasterizerCache<T>::GetFramebufferSurfaces(bool using_color
                                 regs.rasterizer,
                                 viewport_wraps,
                                 fb_rect};
+}
+
+template <class T>
+bool RasterizerCache<T>::TextureCopyFromMemory(const Pica::DisplayTransferConfig& config,
+                                               u32 copy_size, u32 input_width, u32 input_gap,
+                                               u32 output_width, u32 output_gap) {
+#ifdef ENABLE_SURFACE_VIEWER
+    if (debug_tracking) {
+        return false;
+    }
+#endif
+    const PAddr src = config.GetPhysicalInputAddress();
+    const PAddr dst = config.GetPhysicalOutputAddress();
+    const u32 rows = copy_size / output_width;
+    const u32 output_span = rows * (output_width + output_gap) - output_gap;
+    const SurfaceInterval output_interval{dst, dst + output_span};
+
+    // Only worth it where the GPU holds the bytes around the rows: one surface, exactly.
+    SurfaceId owner_id{};
+    for (const auto& [region, surface_id] : RangeFromInterval(dirty_regions, output_interval)) {
+        if (owner_id && surface_id != owner_id) {
+            return false;
+        }
+        owner_id = surface_id;
+    }
+    if (!owner_id) {
+        return false;
+    }
+    const Surface& owner = slot_surfaces[owner_id];
+    if (owner.type == SurfaceType::Fill || owner.pixel_format != PixelFormat::RGBA8 ||
+        owner.res_scale != 1 || owner.sample_count != 1 || dst < owner.addr ||
+        dst + output_span > owner.end || owner.LevelOf(dst) != 0 ||
+        owner.LevelOf(dst + output_span - 1) != 0) {
+        return false;
+    }
+    const u32 bytes_per_pixel = owner.GetFormatBpp() / 8;
+    const u32 unit = owner.is_tiled ? 64 * bytes_per_pixel : bytes_per_pixel;
+    const u32 row_bytes = owner.stride * bytes_per_pixel * (owner.is_tiled ? 8 : 1);
+    std::vector<SurfaceParams> strips;
+    strips.reserve(rows);
+    for (u32 row = 0; row < rows; ++row) {
+        const PAddr start = dst + row * (output_width + output_gap);
+        const u32 offset = start - owner.addr;
+        if (offset % unit != 0 || output_width % unit != 0 ||
+            offset % row_bytes + output_width > row_bytes) {
+            return false;
+        }
+        const SurfaceParams strip = owner.FromInterval({start, start + output_width});
+        if (strip.addr != start || strip.end != start + output_width) {
+            return false;
+        }
+        strips.push_back(strip);
+    }
+
+    // The input, gaps skipped, as the guest memory the copy reads.
+    const u32 contiguous_input = config.texture_copy.size / input_width * (input_width + input_gap);
+    FlushRegion(src, contiguous_input);
+    MemoryRef source_ptr = memory.GetPhysicalRef(src);
+    if (!source_ptr) [[unlikely]] {
+        return false;
+    }
+    const u32 input_span = copy_size / input_width * (input_width + input_gap) - input_gap;
+    const auto read = ReadForUpload(src, source_ptr.GetWriteBytes(input_span));
+    const auto input = read.Bytes();
+    std::vector<u8> bytes(copy_size);
+    for (u32 done = 0, at = 0; done < copy_size; done += input_width, at += input_width + input_gap) {
+        std::memcpy(bytes.data() + done, input.data() + at, input_width);
+    }
+
+    const bool convert = runtime.NeedsConversion(slot_surfaces[owner_id]);
+    for (u32 row = 0; row < rows; ++row) {
+        Surface& surface = slot_surfaces[owner_id];
+        const SurfaceParams& strip = strips[row];
+        const u32 upload_size = strip.width * strip.height * surface.GetInternalBytesPerPixel();
+        const auto staging = runtime.FindStaging(upload_size, true);
+        DecodeTexture(strip, strip.addr, strip.end,
+                      std::span{bytes.data() + row * output_width, output_width}, staging.mapped,
+                      convert);
+        const BufferTextureCopy upload = {
+            .buffer_offset = staging.offset,
+            .buffer_size = staging.size,
+            .texture_rect = surface.GetSubRect(strip),
+            .texture_level = 0,
+        };
+        surface.Upload(upload, staging);
+        InvalidateRegion(strip.addr, output_width, owner_id);
+    }
+    return true;
 }
 
 template <class T>
