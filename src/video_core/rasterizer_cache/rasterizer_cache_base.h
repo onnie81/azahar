@@ -444,6 +444,19 @@ private:
     bool use_custom_textures;
     std::array<TargetWrite, 2> last_target_writes{};
     u64 last_target_epoch = ~u64{0};
+    /// The last framebuffer lookup, reused while its registers and the cache stay the same.
+    struct FramebufferLookup {
+        Pica::FramebufferRegs framebuffer;
+        Pica::RasterizerRegs rasterizer;
+        bool using_color_fb;
+        bool using_depth_fb;
+        u32 resolution_scale_factor;
+        u8 sample_count;
+        FramebufferId framebuffer_id;
+        Common::Rectangle<u32> fb_rect;
+        u64 epoch = ~u64{0};
+    };
+    FramebufferLookup last_framebuffer{};
 #ifdef ENABLE_SURFACE_VIEWER
     struct OpenDebugOp {
         SurfaceOpRecord record;
