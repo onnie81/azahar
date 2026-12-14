@@ -920,6 +920,7 @@ void RasterizerVulkan::SyncTextureUnits(const Framebuffer* framebuffer) {
                 Surface& surface = res_cache.GetTextureSurface(texture);
                 Sampler& sampler = res_cache.GetSampler(texture.config);
                 surface.flags |= VideoCore::SurfaceFlagBits::ShadowSource;
+                renderpass_cache.Sampled(surface.Image());
                 update_queue.AddImageSampler(texture_set, texture_index, 0, surface.StorageView(),
                                              sampler.Handle());
                 continue;
@@ -945,6 +946,9 @@ void RasterizerVulkan::SyncTextureUnits(const Framebuffer* framebuffer) {
         kept_color_sampled |= kept_color_view && kept_color_view == surface.FramebufferView();
         const vk::ImageView texture_view =
             is_feedback_loop ? surface.CopyImageView() : surface.ImageView();
+        if (!is_feedback_loop) {
+            renderpass_cache.Sampled(surface.Image());
+        }
         update_queue.AddImageSampler(texture_set, texture_index, 0, texture_view, sampler.Handle());
     }
 
@@ -990,6 +994,7 @@ void RasterizerVulkan::SyncUtilityTextures(const Framebuffer* framebuffer) {
         const u32 shadow_texture_unit = regs.lighting.config0.shadow_selector.Value();
         const auto shadow_texture = regs.texturing.GetTextures()[shadow_texture_unit];
         Surface& shadow_surface = res_cache.GetTextureSurface(shadow_texture);
+        renderpass_cache.Sampled(shadow_surface.Image());
         update_queue.AddStorageImage(utility_set, 0, shadow_surface.StorageView());
     } else {
         if (instance.IsNullDescriptorSupported()) {
@@ -1019,6 +1024,7 @@ void RasterizerVulkan::BindShadowCube(const Pica::TexturingRegs::FullTextureConf
         const VideoCore::SurfaceId surface_id = res_cache.GetTextureSurface(info);
         Surface& surface = res_cache.GetSurface(surface_id);
         surface.flags |= VideoCore::SurfaceFlagBits::ShadowSource;
+        renderpass_cache.Sampled(surface.Image());
         update_queue.AddImageSampler(texture_set, 0, binding, surface.StorageView(),
                                      sampler.Handle());
     }
@@ -1041,6 +1047,7 @@ void RasterizerVulkan::BindTextureCube(const Pica::TexturingRegs::FullTextureCon
 
     Surface& surface = res_cache.GetTextureCube(config);
     Sampler& sampler = res_cache.GetSampler(texture.config);
+    renderpass_cache.Sampled(surface.Image());
     update_queue.AddImageSampler(texture_set, 0, 0, surface.ImageView(), sampler.Handle());
 }
 
