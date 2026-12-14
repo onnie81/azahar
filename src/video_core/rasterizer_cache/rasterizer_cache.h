@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include <cstring>
 #include <type_traits>
 #include <unordered_map>
 #include <boost/container/small_vector.hpp>
@@ -533,6 +534,7 @@ void RasterizerCache<T>::CopySurface(Surface& src_surface, Surface& dst_surface,
     const u32 dst_sample_count = dst_surface.sample_count;
     if ((src_scale > dst_scale) || (src_sample_count > dst_sample_count)) {
         dst_surface.ScaleUp(src_scale, src_sample_count);
+        SurfaceBase::state_epoch++;
         RecordDebugOp(SurfaceOp::ScaleUp, dst_surface.addr, dst_surface.end, &dst_surface, nullptr,
                       {.scale = dst_surface.res_scale});
     }
@@ -810,6 +812,24 @@ template <class T>
 FramebufferHelper<T> RasterizerCache<T>::GetFramebufferSurfaces(bool using_color_fb,
                                                                 bool using_depth_fb) {
     const auto& config = regs.framebuffer.framebuffer;
+    auto& last = last_framebuffer;
+    bool repeat = last.epoch == SurfaceBase::state_epoch && last.using_color_fb == using_color_fb &&
+                  last.using_depth_fb == using_depth_fb &&
+                  last.resolution_scale_factor == resolution_scale_factor &&
+                  last.sample_count == sample_count &&
+                  std::memcmp(&last.framebuffer, &regs.framebuffer, sizeof(regs.framebuffer)) == 0 &&
+                  std::memcmp(&last.rasterizer, &regs.rasterizer, sizeof(regs.rasterizer)) == 0;
+#ifdef ENABLE_SURFACE_VIEWER
+    repeat &= !debug_tracking;
+#endif
+    if (repeat) {
+        return FramebufferHelper<T>{this,
+                                    &slot_framebuffers[last.framebuffer_id],
+                                    config.IsFlipped(),
+                                    regs.rasterizer,
+                                    regs.rasterizer.CalculateViewportWraps(),
+                                    last.fb_rect};
+    }
 
     const s32 framebuffer_width = config.GetWidth();
     const s32 framebuffer_height = config.GetHeight();
@@ -928,6 +948,16 @@ FramebufferHelper<T> RasterizerCache<T>::GetFramebufferSurfaces(bool using_color
         Surface* depth_surface = depth_id ? &slot_surfaces[depth_id] : nullptr;
         it->second = slot_framebuffers.insert(runtime, fb_params, color_surface, depth_surface);
     }
+
+    std::memcpy(&last.framebuffer, &regs.framebuffer, sizeof(regs.framebuffer));
+    std::memcpy(&last.rasterizer, &regs.rasterizer, sizeof(regs.rasterizer));
+    last.using_color_fb = using_color_fb;
+    last.using_depth_fb = using_depth_fb;
+    last.resolution_scale_factor = resolution_scale_factor;
+    last.sample_count = sample_count;
+    last.framebuffer_id = it->second;
+    last.fb_rect = fb_rect;
+    last.epoch = SurfaceBase::state_epoch;
 
     return FramebufferHelper<T>{this,
                                 &slot_framebuffers[it->second],
