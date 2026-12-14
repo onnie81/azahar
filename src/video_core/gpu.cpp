@@ -320,6 +320,8 @@ void GPU::Impl::Run(GpuWork& work) {
             } else if constexpr (std::is_same_v<T, Work::Flush>) {
                 if (item.invalidate) {
                     rasterizer->FlushAndInvalidateRegion(item.addr, item.size);
+                } else if (item.held) {
+                    *item.held = rasterizer->FlushForRead(item.addr, item.size);
                 } else {
                     rasterizer->FlushRegion(item.addr, item.size);
                 }
