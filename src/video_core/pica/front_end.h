@@ -73,6 +73,16 @@ public:
     /// Takes the pending delay of the back end, as after a state load.
     void Reset(const DelayGenerator& delay);
 
+    /// With the GPU thread off, PicaCore walks the list over the registers the front end reads
+    /// and reports here what the front end would find walking it first.
+    void BeginInPlace(PAddr addr, u32 size, ListWalk& walk);
+    void InterruptInPlace(u64 delay) {
+        walk->interrupt_delays.push_back(delay);
+    }
+    /// A draw, with the DrawMemoryRegs written since the last one.
+    void DrawInPlace(u32 stale_regs);
+    void JumpInPlace(u32 index, PicaCore::CommandList& list);
+
     /// Whether walks find the vertex and index arrays of draws, which work that runs at once
     /// reads in place.
     void SetStreams(bool on) {
@@ -105,7 +115,13 @@ private:
     void MarkDirty(u32 id) {
         MarkDirtyRange(id, 1);
     }
-    void MarkDirtyRange(u32 id, u32 count);
+    void MarkDirtyRange(u32 id, u32 count) {
+        Stale(DrawMemoryRegs(id, count));
+    }
+    void Stale(u32 regs_written) {
+        framebuffers_added &= (regs_written & 1) == 0;
+        textures_added &= (regs_written & 2) == 0;
+    }
     bool Debugging() const {
         return false;
     }
@@ -132,6 +148,7 @@ private:
     bool framebuffers_added = false;
     bool textures_added = false;
     bool with_streams = true;
+    std::vector<u32> invalid_list;
 };
 
 } // namespace Pica

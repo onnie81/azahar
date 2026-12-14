@@ -46,6 +46,9 @@ struct GPU::Impl {
     // walks command lists over them. PicaCore keeps its own registers for drawing.
     Pica::PicaCore::Regs regs{};
     Pica::RegsLcd regs_lcd{};
+    /// With the GPU thread off PicaCore walks lists in guest memory itself, and the front end
+    /// reads PicaCore's registers. The access audit needs the front end's own walk.
+    bool in_place;
     Pica::FrontEnd front_end;
     Pica::FrontEnd::ListWalk walk;
     GpuQueue queue;
@@ -68,7 +71,8 @@ struct GPU::Impl {
           rasterizer{renderer->Rasterizer()},
           sw_blitter{std::make_unique<SwRenderer::SwBlitter>(memory, rasterizer)},
           regs{pica.regs}, regs_lcd{pica.regs_lcd},
-          front_end{memory, regs.internal,
+          in_place{mode == GpuMode::Off && !GpuAccessAudit::Enabled()},
+          front_end{memory, in_place ? pica.regs.internal : regs.internal,
                     [this](PAddr addr, u32 size) { tracker.GuestRead(addr, size); }},
           queue{mode, [this](GpuWork& work) { Run(work); }}, tracker{memory, queue} {}
     ~Impl() = default;
