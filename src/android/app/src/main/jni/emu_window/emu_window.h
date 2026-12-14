@@ -4,7 +4,9 @@
 
 #pragma once
 
+#include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <memory>
 #include <mutex>
 #include <vector>
@@ -47,6 +49,12 @@ public:
     }
     virtual void StopPresenting() {}
 
+    /// The thread that runs the guest when the GPU work runs on the thread that presents, 0 when
+    /// they are the same thread. The performance hint covers both.
+    static void SetGuestThread(int32_t tid) {
+        guest_thread = tid;
+    }
+
 protected:
     void OnFramebufferSizeChanged();
 
@@ -76,4 +84,5 @@ protected:
 
 private:
     std::unique_ptr<PerformanceHintSession> performance_hint;
+    static inline std::atomic<int32_t> guest_thread{0};
 };
