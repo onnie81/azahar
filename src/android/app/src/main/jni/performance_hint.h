@@ -5,13 +5,15 @@
 #pragma once
 
 #include <chrono>
+#include <cstdint>
+#include <vector>
 
 struct APerformanceHintSession;
 
-// Represents an ADPF hint session (APerformanceHint, Android 13 and later).
+// Represents an ADPF hint session (APerformanceHint, Android 13 and later) over a set of threads.
 class PerformanceHintSession {
 public:
-    explicit PerformanceHintSession(std::chrono::nanoseconds target);
+    PerformanceHintSession(std::chrono::nanoseconds target, std::vector<int32_t> threads);
     ~PerformanceHintSession();
 
     PerformanceHintSession(const PerformanceHintSession&) = delete;
@@ -20,7 +22,12 @@ public:
     /// Reports the duration of the last frame's work, and the target duration for the next one.
     void ReportWork(std::chrono::nanoseconds actual, std::chrono::nanoseconds target);
 
+    const std::vector<int32_t>& Threads() const {
+        return threads;
+    }
+
 private:
     APerformanceHintSession* session{};
     std::chrono::nanoseconds current_target{};
+    std::vector<int32_t> threads;
 };

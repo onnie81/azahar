@@ -7,6 +7,8 @@
 #include <cstdlib>
 #include <mutex>
 #include <string>
+#include <vector>
+#include <unistd.h>
 #include <android/native_window_jni.h>
 #include "common/android_utils.h"
 #include "common/logging/log.h"
@@ -73,8 +75,13 @@ void EmuWindow_Android::ReportFrameWork() {
     const std::chrono::duration<double> frame_time{1.0 / (SCREEN_REFRESH_RATE * speed)};
     const auto target =
         std::chrono::duration_cast<std::chrono::nanoseconds>(frame_time * TARGET_RATIO);
-    if (!performance_hint) {
-        performance_hint = std::make_unique<PerformanceHintSession>(target);
+    std::vector<int32_t> threads{gettid()};
+    if (const int32_t guest = guest_thread; guest != 0 && guest != threads[0]) {
+        threads.push_back(guest);
+    }
+    if (!performance_hint || performance_hint->Threads() != threads) {
+        performance_hint.reset();
+        performance_hint = std::make_unique<PerformanceHintSession>(target, std::move(threads));
     }
     performance_hint->ReportWork(system.perf_stats->GetLastSystemFrameTime(), target);
 }

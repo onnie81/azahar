@@ -11,6 +11,7 @@
 #include <optional>
 #include <thread>
 #include <dlfcn.h>
+#include <unistd.h>
 
 #include <android/api-level.h>
 #include <android/native_window_jni.h>
@@ -354,6 +355,7 @@ static Core::System::ResultStatus RunThreaded(Core::System& system) {
     system.SetSignalsDeferred(true);
     std::thread guest([&] {
         system.RegisterCoreLoopThreadId();
+        EmuWindow_Android::SetGuestThread(gettid());
         bool ran = true;
         while (!stop_run && !restart_requested) {
             // A save state waiting for async operations lets the guest run between tries; while
@@ -393,6 +395,7 @@ static Core::System::ResultStatus RunThreaded(Core::System& system) {
                 break;
             }
         }
+        EmuWindow_Android::SetGuestThread(0);
         guest_done = true;
         system.GPU().WakeHost();
     });
