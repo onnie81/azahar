@@ -100,6 +100,9 @@ public:
         before_push = std::move(hook);
     }
 
+    /// Off mode: numbers work the guest ran in place, without queueing it.
+    u64 RanInPlace();
+
     /// Returns once the item numbered seq and all before it are done.
     void WaitFor(u64 seq);
 

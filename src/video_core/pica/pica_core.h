@@ -36,6 +36,18 @@ class ShaderEngine;
 
 template <typename Handler>
 class CommandWalker;
+class FrontEnd;
+
+/// Which of the registers a draw's memory comes from the writes to [id, id + count) change: bit 0
+/// for the framebuffer registers, bit 1 for the texturing registers.
+constexpr u32 DrawMemoryRegs(u32 id, u32 count) {
+    constexpr u32 framebuffer = PICA_REG_INDEX(framebuffer);
+    constexpr u32 framebuffer_end = framebuffer + sizeof(FramebufferRegs) / sizeof(u32);
+    constexpr u32 texturing = PICA_REG_INDEX(texturing);
+    constexpr u32 texturing_end = texturing + sizeof(TexturingRegs) / sizeof(u32);
+    return (id < framebuffer_end && id + count > framebuffer ? 1u : 0u) |
+           (id < texturing_end && id + count > texturing ? 2u : 0u);
+}
 
 class DelayGenerator {
 private:
@@ -139,6 +151,18 @@ public:
      * drops only has its interrupt delay accounted.
      */
     void ProcessCmdList(std::span<const ListSegment> segments, bool skip);
+
+    /**
+     * With the GPU thread off: processes the list in guest memory as it walks it, jumps included,
+     * and gives the front end the list's interrupts and the memory its draws use. The front end
+     * reads PicaCore's registers then.
+     */
+    void ProcessCmdListInPlace(PAddr addr, u32 size, FrontEnd& front_end);
+
+    /// Accounts for a list the right eye disabler drops and returns its interrupt delay.
+    u64 SkipCmdList() {
+        return delay_generator.CalculateAndResetDelay();
+    }
 
     const DelayGenerator& PendingDelay() const {
         return delay_generator;
@@ -435,6 +459,8 @@ private:
     CommandList cmd_list;
     std::span<const ListSegment> segments;
     std::size_t next_segment = 0;
+    FrontEnd* in_place = nullptr;
+    u32 draw_memory_stale = 0;
 
     // The command walker's handler interface
     friend class CommandWalker<PicaCore>;
@@ -449,9 +475,15 @@ private:
     }
     void MarkDirty(u32 id) {
         dirty_regs.Set(id);
+        if (in_place) {
+            draw_memory_stale |= DrawMemoryRegs(id, 1);
+        }
     }
     void MarkDirtyRange(u32 id, u32 count) {
         dirty_regs.SetRange(id, count);
+        if (in_place) {
+            draw_memory_stale |= DrawMemoryRegs(id, count);
+        }
     }
     bool Debugging() const {
         return debug_context != nullptr;

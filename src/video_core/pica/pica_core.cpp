@@ -3,6 +3,7 @@
 // Refer to the LICENSE.txt file included.
 
 #include <chrono>
+#include <utility>
 #include "common/arch.h"
 #include "common/archives.h"
 #include "common/microprofile.h"
@@ -13,6 +14,7 @@
 #include "video_core/pica/stream_copy.h"
 #include "video_core/debug_utils/debug_utils.h"
 #include "video_core/pica/command_walker.h"
+#include "video_core/pica/front_end.h"
 #include "video_core/pica/pica_core.h"
 #include "video_core/pica/vertex_loader.h"
 #include "video_core/rasterizer_interface.h"
@@ -102,6 +104,14 @@ void PicaCore::ProcessCmdList(std::span<const ListSegment> segments_, bool skip)
                    static_cast<u32>(first.words.size() * sizeof(u32)));
     CommandWalker<PicaCore>::Walk(*this);
     segments = {};
+}
+
+void PicaCore::ProcessCmdListInPlace(PAddr addr, u32 size, FrontEnd& front_end) {
+    in_place = &front_end;
+    draw_memory_stale = 0;
+    cmd_list.Reset(addr, memory.GetPhysicalPointer(addr), size);
+    CommandWalker<PicaCore>::Walk(*this);
+    in_place = nullptr;
 }
 
 void PicaCore::OnRegWritten(u32 id, u32 mask) {
@@ -323,8 +333,11 @@ void PicaCore::HandleSpecialReg(u32 id, u32 value, bool& stop_requested) {
         // TODO(PabloMK7): This logic is not fully accurate, but close enough:
         // https://problemkaputt.de/gbatek-3ds-gpu-internal-registers-finalize-interrupt-registers.htm
         if (AnyByteMatch(regs.internal.reg_array[id], regs.internal.irq_compare)) [[likely]] {
-            // The front end raised the interrupt, with the same delay.
-            delay_generator.CalculateAndResetDelay();
+            // The front end raises the interrupt, with the same delay.
+            const u64 delay = delay_generator.CalculateAndResetDelay();
+            if (in_place) {
+                in_place->InterruptInPlace(delay);
+            }
             if (regs.internal.irq_autostop) [[likely]] {
                 stop_requested = true;
             }
@@ -356,7 +369,10 @@ void PicaCore::HandleSpecialReg(u32 id, u32 value, bool& stop_requested) {
 
     case PICA_REG_INDEX(pipeline.command_buffer.trigger[0]):
     case PICA_REG_INDEX(pipeline.command_buffer.trigger[1]): {
-        if (next_segment < segments.size()) {
+        if (in_place) {
+            in_place->JumpInPlace(id - PICA_REG_INDEX(pipeline.command_buffer.trigger[0]),
+                                  cmd_list);
+        } else if (next_segment < segments.size()) {
             const auto& segment = segments[next_segment++];
             cmd_list.Reset(segment.addr, reinterpret_cast<const u8*>(segment.words.data()),
                            static_cast<u32>(segment.words.size() * sizeof(u32)));
@@ -370,6 +386,9 @@ void PicaCore::HandleSpecialReg(u32 id, u32 value, bool& stop_requested) {
     case PICA_REG_INDEX(pipeline.trigger_draw):
     case PICA_REG_INDEX(pipeline.trigger_draw_indexed): {
         const bool is_indexed = (id == PICA_REG_INDEX(pipeline.trigger_draw_indexed));
+        if (in_place) {
+            in_place->DrawInPlace(std::exchange(draw_memory_stale, 0));
+        }
         DrawArrays(is_indexed);
         break;
     }
@@ -619,6 +638,9 @@ void PicaCore::SubmitImmediate(u32 value) {
     }
 
     // When index is 0xF the attribute is used for immediate mode drawing.
+    if (in_place) {
+        in_place->DrawInPlace(std::exchange(draw_memory_stale, 0));
+    }
     immediate.input_vertex[immediate.current_attribute] = attribute;
     if (immediate.current_attribute < regs.internal.pipeline.max_input_attrib_index) {
         immediate.current_attribute++;
