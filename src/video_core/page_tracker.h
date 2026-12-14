@@ -22,18 +22,21 @@ class PageCopies;
 /**
  * Which guest pages the GPU holds a copy of, and what the guest must wait for before touching
  * them. A page is Clean when the GPU holds nothing of it, Shared when the GPU's copy equals
- * memory, and Dirty when the GPU may hold newer data. Pages that are not Clean trap guest
- * accesses, which come here before they reach memory:
+ * memory, and Dirty when the GPU may hold newer data. Each page keeps the 64-byte blocks work
+ * read and those it may have written. Pages that are not Clean trap guest accesses, which come
+ * here before they reach memory; an access of no such block goes on:
  *
  *   guest read of a Dirty page's written bytes:  wait for its last writer, flush the bytes read
- *   guest write of a Shared page:                wait for its last reader, invalidate it, Clean
+ *   guest write of a Shared page's read bytes:   wait for its last reader, invalidate the blocks
+ *                                                written, Clean once no read block is left
  *   guest write of a Dirty page's written bytes: wait for all queued work, invalidate the bytes
  *                                                written before the next work, stays Dirty
- *   guest write beside a Dirty page's written bytes: wait for its last reader, invalidate the
- *                                                bytes written before the next work, stays Dirty
+ *   guest write of a Dirty page's read bytes:    wait for its last reader, invalidate the bytes
+ *                                                written before the next work, stays Dirty
  *
- * The 64-byte blocks a flush or a guest write covers are no longer the GPU's, and a Dirty page
- * left with none is Shared.
+ * The written blocks a flush covers are read blocks again, and those a guest write covers are
+ * no longer the GPU's. A Dirty page left with no written block is Shared, or Clean with no read
+ * block either.
  *
  * Vertex and index arrays are not tracked: work that does not run at once reads a copy of them.
  *
@@ -76,6 +79,7 @@ public:
         u64 guest_writes = 0;
         u64 copied_pages = 0;
         u64 writes_beside = 0;
+        u64 writes_elsewhere = 0;
     };
     const Stats& GetStats() const {
         return stats;
@@ -95,6 +99,8 @@ private:
         // The bytes of a Dirty page the GPU may have written: in [dirty_begin, dirty_end) and in
         // the 64-byte blocks of dirty_blocks, so one page can hold the ends of two buffers.
         u64 dirty_blocks = 0;
+        // The blocks work read, which the GPU holds as memory has them.
+        u64 read_blocks = 0;
         u16 dirty_begin = 0;
         u16 dirty_end = 0;
     };
@@ -105,9 +111,14 @@ private:
     std::pair<u16, u16> BytesInPage(u32 index, PAddr addr, u32 size) const;
     /// Whether the GPU may have written bytes of [addr, addr + size) in the page.
     bool WrittenBytes(u32 index, PAddr addr, u32 size) const;
+    /// Whether work read bytes of [addr, addr + size) in the page.
+    bool ReadBytes(u32 index, PAddr addr, u32 size) const;
     void SetTrapped(u32 first, u32 last, bool trapped);
-    /// The blocks wholly in [addr, addr + size) of Dirty pages now hold the guest's bytes.
-    void Superseded(PAddr addr, u32 size);
+    /// The written blocks wholly in [addr, addr + size) of Dirty pages now hold the bytes in
+    /// memory: flushed, so the GPU's copy equals them, or written by the guest.
+    void Superseded(PAddr addr, u32 size, bool flushed);
+    /// Untraps the page, which the GPU holds nothing of any more.
+    void Untrap(u32 index);
     void AddBeside(PAddr addr, u32 size);
     void PushWritesBeside();
     void Wait(u64 seq);
