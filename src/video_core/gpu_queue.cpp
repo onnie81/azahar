@@ -93,6 +93,13 @@ u64 GpuQueue::Push(GpuWork&& work) {
     return seq;
 }
 
+u64 GpuQueue::RanInPlace() {
+    const u64 seq = ++queued;
+    stats.items++;
+    completed = seq;
+    return seq;
+}
+
 void GpuQueue::WaitFor(u64 seq) {
     if (mode != GpuMode::Threaded || OnHost()) {
         RunUntil(seq);

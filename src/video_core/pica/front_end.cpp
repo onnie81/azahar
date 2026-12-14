@@ -154,17 +154,30 @@ void FrontEnd::SkipList(ListWalk& walk_) {
     walk_.interrupt_delays.push_back(delay.CalculateAndResetDelay());
 }
 
-void FrontEnd::MarkDirtyRange(u32 id, u32 count) {
-    constexpr u32 texturing = PICA_REG_INDEX(texturing);
-    constexpr u32 texturing_end = texturing + sizeof(TexturingRegs) / sizeof(u32);
-    constexpr u32 framebuffer = PICA_REG_INDEX(framebuffer);
-    constexpr u32 framebuffer_end = framebuffer + sizeof(FramebufferRegs) / sizeof(u32);
-    if (id < texturing_end && id + count > texturing) {
-        textures_added = false;
+void FrontEnd::BeginInPlace(PAddr addr, u32 size, ListWalk& walk_) {
+    walk = &walk_;
+    framebuffers_added = false;
+    textures_added = false;
+    guest_read(addr, size);
+}
+
+void FrontEnd::DrawInPlace(u32 stale_regs) {
+    Stale(stale_regs);
+    AddFramebuffers();
+    AddTextures();
+}
+
+void FrontEnd::JumpInPlace(u32 index, PicaCore::CommandList& list) {
+    const PAddr addr = regs.pipeline.command_buffer.GetPhysicalAddress(index);
+    const u32 size = regs.pipeline.command_buffer.GetSize(index);
+    guest_read(addr, size);
+    const u8* head = memory.GetPhysicalPointer(addr);
+    if (head == nullptr) {
+        LOG_ERROR(HW_GPU, "Command list jumps to invalid address 0x{:08X}", addr);
+        invalid_list.assign(size / sizeof(u32), 0);
+        head = reinterpret_cast<const u8*>(invalid_list.data());
     }
-    if (id < framebuffer_end && id + count > framebuffer) {
-        framebuffers_added = false;
-    }
+    list.Reset(addr, head, size);
 }
 
 void FrontEnd::HandleSpecialReg(u32 id, u32 value, bool& stop_requested) {

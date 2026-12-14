@@ -818,10 +818,30 @@ void GPU::SubmitCmdList(u32 index) {
         return;
     }
 
-    // The front end finds the list's interrupts and the memory it uses; PicaCore draws it later
-    // from the copy the front end made.
     auto& walk = impl->walk;
     walk.Clear();
+    if (impl->in_place) {
+        // PicaCore walks the list in guest memory and the front end takes what it finds. Both
+        // read PicaCore's registers, so they get the buffer the GSP set.
+        auto& pica_config = impl->pica.regs.internal.pipeline.command_buffer;
+        pica_config = config;
+        if (right_eye_disabler->ShouldAllowCmdQueueTrigger(addr, size)) {
+            impl->front_end.BeginInPlace(addr, size, walk);
+            impl->pica.ProcessCmdListInPlace(addr, size, impl->front_end);
+        } else {
+            walk.interrupt_delays.push_back(impl->pica.SkipCmdList());
+        }
+        config = pica_config;
+        for (const u64 delay : walk.interrupt_delays) {
+            impl->signal_interrupt(Service::GSP::InterruptId::P3D, delay);
+        }
+        impl->tracker.Queued(walk.footprint, impl->queue.RanInPlace());
+        config.trigger[index] = 0;
+        return;
+    }
+
+    // The front end finds the list's interrupts and the memory it uses; PicaCore draws it later
+    // from the copy the front end made.
     const bool skip = !right_eye_disabler->ShouldAllowCmdQueueTrigger(addr, size);
     if (skip) {
         impl->front_end.SkipList(walk);
