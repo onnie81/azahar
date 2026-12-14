@@ -244,6 +244,7 @@ GPU::GPU(Core::System& system, Frontend::EmuWindow& emu_window,
     if (GpuAccessAudit::Enabled()) {
         impl->audit = std::make_unique<GpuAccessAudit>(impl->memory);
     }
+    impl->front_end.SetStreams(impl->queue.Mode() != GpuMode::Off || impl->audit);
 }
 
 GPU::~GPU() = default;

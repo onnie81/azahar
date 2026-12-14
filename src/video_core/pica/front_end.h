@@ -73,6 +73,12 @@ public:
     /// Takes the pending delay of the back end, as after a state load.
     void Reset(const DelayGenerator& delay);
 
+    /// Whether walks find the vertex and index arrays of draws, which work that runs at once
+    /// reads in place.
+    void SetStreams(bool on) {
+        with_streams = on;
+    }
+
     struct RenderPropertiesGuess {
         u32 vp_height;
         PAddr paddr;
@@ -125,6 +131,7 @@ private:
     /// Whether the walk has the framebuffers and textures of the current registers.
     bool framebuffers_added = false;
     bool textures_added = false;
+    bool with_streams = true;
 };
 
 } // namespace Pica

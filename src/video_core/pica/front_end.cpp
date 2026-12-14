@@ -248,7 +248,9 @@ void FrontEnd::AddDraw(bool is_indexed) {
     walk->draws++;
     AddFramebuffers();
     AddTextures();
-    AddVertexArrays(is_indexed);
+    if (with_streams) {
+        AddVertexArrays(is_indexed);
+    }
 }
 
 // Conservative versions of the rasterizers' choice of framebuffers: a buffer they may use is
