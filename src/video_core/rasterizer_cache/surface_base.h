@@ -68,12 +68,18 @@ public:
     void MarkValid(SurfaceInterval interval) {
         invalid_regions.erase(interval);
         modification_tick++;
+        state_epoch++;
     }
 
     void MarkInvalid(SurfaceInterval interval) {
         invalid_regions.insert(interval);
         modification_tick++;
+        state_epoch++;
     }
+
+    /// Changes when any surface's valid regions change, and when the cache registers or
+    /// unregisters surfaces or changes which surface owns memory.
+    static inline u64 state_epoch = 0;
 
     bool IsFullyInvalid() const {
         auto interval = GetInterval();
