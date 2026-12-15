@@ -210,8 +210,10 @@ void StreamBuffer::CreateBuffers(u64 preferred_size) {
 
     // Substract from the preferred heap size some bytes to avoid getting out of memory.
     const vk::DeviceSize heap_size = memory_properties.memoryHeaps[preferred_heap].size;
-    // As per DXVK's example, using `heap_size / 2`
-    const vk::DeviceSize allocable_size = heap_size / 2;
+    // As per DXVK's example, using `heap_size / 2`. The upload buffer asks for far more than the
+    // others, so it keeps to an eighth of the heap to leave memory on devices that have little.
+    const vk::DeviceSize allocable_size =
+        type == BufferType::Upload ? heap_size / 8 : heap_size / 2;
 
     vk::DeviceSize attempt_size = std::min(preferred_size, allocable_size);
 
