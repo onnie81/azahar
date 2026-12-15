@@ -148,7 +148,8 @@ private:
     u64 queued = 0;
     std::atomic<u64> completed = 0;
     std::atomic<u64> pushed = 0;
-    std::chrono::microseconds spin{};
+    std::chrono::microseconds guest_spin{1000};
+    std::chrono::microseconds host_spin{};
     bool measure = false;
 
     mutable std::mutex mutex;

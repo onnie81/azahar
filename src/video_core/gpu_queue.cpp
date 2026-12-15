@@ -50,10 +50,12 @@ bool SpinFor(std::chrono::microseconds limit, F&& ready) {
 
 GpuQueue::GpuQueue(GpuMode mode_, Runner runner_)
     : mode{mode_}, runner{std::move(runner_)}, host_thread{std::this_thread::get_id()} {
-    // Waking a sleeping thread is slow on some virtual machines; there AZAHAR_GPU_SPIN_US=2000
-    // helped. On the devices measured, spinning gained nothing.
+    // The guest's waits on the host are mostly shorter than waking a sleeping thread takes on a
+    // phone, so it spins first: with zero frames ahead, sleeping through them cost up to a third of
+    // the frame. The host spinning for work gained nothing. On virtual machines, where waking is
+    // slower still, AZAHAR_GPU_SPIN_US=2000 for both helped.
     if (const char* us = std::getenv("AZAHAR_GPU_SPIN_US")) {
-        spin = std::chrono::microseconds{std::strtoul(us, nullptr, 10)};
+        guest_spin = host_spin = std::chrono::microseconds{std::strtoul(us, nullptr, 10)};
     }
     measure = std::getenv("AZAHAR_GPU_STATS") != nullptr;
 }
@@ -109,7 +111,7 @@ void GpuQueue::WaitFor(u64 seq) {
         return;
     }
     const auto start = std::chrono::steady_clock::now();
-    SpinFor(spin, [&] { return completed.load(std::memory_order_acquire) >= seq; });
+    SpinFor(guest_spin, [&] { return completed.load(std::memory_order_acquire) >= seq; });
     std::unique_lock lock{mutex};
     changed.wait(lock, [&] { return completed >= seq; });
     stats.guest_waits++;
@@ -172,7 +174,7 @@ void GpuQueue::RunHost(const std::function<bool()>& done, bool drain) {
         if (pending.empty() && !done()) {
             const u64 taken = completed.load(std::memory_order_relaxed);
             lock.unlock();
-            SpinFor(spin, [&] { return pushed.load(std::memory_order_acquire) != taken; });
+            SpinFor(host_spin, [&] { return pushed.load(std::memory_order_acquire) != taken; });
             lock.lock();
         }
         changed.wait(lock, [&] { return !pending.empty() || done(); });
