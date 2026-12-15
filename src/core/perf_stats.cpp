@@ -153,7 +153,6 @@ u64 PerfStats::GetGameFrameCount() const {
 
 PerfStats::Results PerfStats::GetAndResetStats(microseconds current_system_time_us) {
     std::scoped_lock lock{object_mutex};
-    time_hle.store(true, std::memory_order_relaxed);
 
     const auto now = Clock::now();
     // Walltime elapsed since stats were reset
