@@ -1312,6 +1312,8 @@ void FragmentModule::DefineExtensions() {
         }
 
         out += fragment_shader_precision_OES;
+    } else {
+        out += "#define medp\n";
     }
 }
 
