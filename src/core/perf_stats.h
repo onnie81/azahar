@@ -90,6 +90,11 @@ public:
 
     Results GetAndResetStats(std::chrono::microseconds current_system_time_us);
 
+    /// Starts timing the HLE, once a frontend reads the stats.
+    void TimeHLE() {
+        time_hle.store(true, std::memory_order_relaxed);
+    }
+
     Results GetLastStats();
 
     /**

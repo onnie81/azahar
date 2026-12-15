@@ -588,7 +588,8 @@ System::ResultStatus System::Load(Frontend::EmuWindow& emu_window, const std::st
     m_filepath = filepath;
 
     // Reset counters and set time origin to current frame
-    [[maybe_unused]] const PerfStats::Results result = GetAndResetPerfStats();
+    [[maybe_unused]] const PerfStats::Results result =
+        perf_stats->GetAndResetStats(timing->GetGlobalTimeUs());
     perf_stats->BeginSystemFrame();
     return status;
 }
@@ -599,8 +600,11 @@ void System::PrepareReschedule() {
 }
 
 PerfStats::Results System::GetAndResetPerfStats() {
-    return (perf_stats && timing) ? perf_stats->GetAndResetStats(timing->GetGlobalTimeUs())
-                                  : PerfStats::Results{};
+    if (!perf_stats || !timing) {
+        return PerfStats::Results{};
+    }
+    perf_stats->TimeHLE();
+    return perf_stats->GetAndResetStats(timing->GetGlobalTimeUs());
 }
 
 PerfStats::Results System::GetLastPerfStats() {
