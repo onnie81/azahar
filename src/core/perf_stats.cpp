@@ -51,27 +51,40 @@ PerfStats::~PerfStats() {
 }
 
 void PerfStats::BeginSVCProcessing() {
-    start_svc_time = Clock::now();
+    hle_timed = time_hle.load(std::memory_order_relaxed);
+    if (hle_timed) {
+        start_svc_time = Clock::now();
+    }
 }
 
 void PerfStats::EndSVCProcessing() {
-    accumulated_svc_time += (Clock::now() - start_svc_time);
+    if (hle_timed) {
+        accumulated_svc_time += (Clock::now() - start_svc_time);
+    }
 }
 
 void PerfStats::BeginIPCProcessing() {
-    start_ipc_time = Clock::now();
+    if (hle_timed) {
+        start_ipc_time = Clock::now();
+    }
 }
 
 void PerfStats::EndIPCProcessing() {
-    accumulated_ipc_time += (Clock::now() - start_ipc_time);
+    if (hle_timed) {
+        accumulated_ipc_time += (Clock::now() - start_ipc_time);
+    }
 }
 
 void PerfStats::BeginGPUProcessing() {
-    start_gpu_time = Clock::now();
+    if (hle_timed) {
+        start_gpu_time = Clock::now();
+    }
 }
 
 void PerfStats::EndGPUProcessing() {
-    accumulated_gpu_time += (Clock::now() - start_gpu_time);
+    if (hle_timed) {
+        accumulated_gpu_time += (Clock::now() - start_gpu_time);
+    }
 }
 
 void PerfStats::StartSwap() {
