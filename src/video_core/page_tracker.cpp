@@ -57,6 +57,31 @@ u64 FullBlocks(u16 begin, u16 end) {
     return upto & ~((u64{1} << first) - 1);
 }
 
+// A write of [begin, end) into a Dirty page: past the written range it leaves the bytes between
+// as the gap, if that is the larger, and in the gap it leaves the larger of the gap's two sides.
+template <typename Page>
+void MarkGap(Page& page, u16 begin, u16 end) {
+    const auto keep = [&page](u16 gap_begin, u16 gap_end) {
+        if (gap_end - gap_begin > page.gap_end - page.gap_begin) {
+            page.gap_begin = gap_begin;
+            page.gap_end = gap_end;
+        }
+    };
+    if (end <= page.dirty_begin) {
+        keep(end, page.dirty_begin);
+    } else if (begin >= page.dirty_end) {
+        keep(page.dirty_end, begin);
+    } else if (begin < page.gap_end && page.gap_begin < end) {
+        const u16 left_end = std::max(begin, page.gap_begin);
+        const u16 right_begin = std::min(end, page.gap_end);
+        if (left_end - page.gap_begin >= page.gap_end - right_begin) {
+            page.gap_end = left_end;
+        } else {
+            page.gap_begin = right_begin;
+        }
+    }
+}
+
 // Sorts ranges and joins those that overlap or touch.
 void Merge(const std::vector<Pica::MemoryRange>& ranges, std::vector<Pica::MemoryRange>& out) {
     out.assign(ranges.begin(), ranges.end());
@@ -121,6 +146,7 @@ bool PageTracker::WrittenBytes(u32 index, PAddr addr, u32 size) const {
     }
     const auto [begin, end] = BytesInPage(index, addr, size);
     return begin < page.dirty_end && page.dirty_begin < end &&
+           !(page.gap_begin <= begin && end <= page.gap_end) &&
            (page.dirty_blocks & Blocks(begin, end)) != 0;
 }
 
@@ -172,7 +198,9 @@ void PageTracker::Queued(const Pica::Footprint& footprint, u64 seq) {
                         page.dirty_blocks = Blocks(begin, end);
                         page.dirty_begin = begin;
                         page.dirty_end = end;
+                        page.gap_begin = page.gap_end = 0;
                     } else {
+                        MarkGap(page, begin, end);
                         page.dirty_blocks |= Blocks(begin, end);
                         page.dirty_begin = std::min(page.dirty_begin, begin);
                         page.dirty_end = std::max(page.dirty_end, end);
