@@ -96,13 +96,16 @@ private:
         State state = State::Clean;
         u64 last_read = 0;
         u64 last_write = 0;
-        // The bytes of a Dirty page the GPU may have written: in [dirty_begin, dirty_end) and in
-        // the 64-byte blocks of dirty_blocks, so one page can hold the ends of two buffers.
+        // The bytes of a Dirty page the GPU may have written: in [dirty_begin, dirty_end), not in
+        // [gap_begin, gap_end), and in the 64-byte blocks of dirty_blocks. The gap is what lies
+        // between the ends of two buffers in one page, which their blocks may share.
         u64 dirty_blocks = 0;
         // The blocks work read, which the GPU holds as memory has them.
         u64 read_blocks = 0;
         u16 dirty_begin = 0;
         u16 dirty_end = 0;
+        u16 gap_begin = 0;
+        u16 gap_end = 0;
     };
 
     std::optional<u32> Index(PAddr addr) const;
