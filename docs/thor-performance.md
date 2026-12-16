@@ -1,6 +1,6 @@
 # Thor performance: master, RF and thor-master-gt
 
-Mean frame time in ms, lower is faster. 38 of 61 states measured, last result 2026-12-16 03:21 UTC.
+Mean frame time in ms, lower is faster. 49 of 61 states measured, last result 2026-12-16 03:51 UTC.
 
 | Build | Commit |
 |---|---|
@@ -14,16 +14,16 @@ Thor, Turnip v27.0.0-R3. Each state is loaded from a save state and run for 450 
 
 | Build | States | Median speed | Faster by 2% or more | Slower by 2% or more |
 |---|---|---|---|---|
-| RF | 36 | 1.45x | 27 | 9 |
-| thor-master-gt, GPU thread off | 38 | 1.26x | 38 | 0 |
-| thor-master-gt, one frame ahead | 38 | 2.05x | 38 | 0 |
+| RF | 47 | 1.56x | 38 | 9 |
+| thor-master-gt, GPU thread off | 49 | 1.25x | 49 | 0 |
+| thor-master-gt, one frame ahead | 49 | 1.68x | 49 | 0 |
 
 ## Against RF
 
 | Build | States | Median speed | Faster by 2% or more | Slower by 2% or more |
 |---|---|---|---|---|
-| thor-master-gt, GPU thread off | 36 | 0.96x | 15 | 19 |
-| thor-master-gt, one frame ahead | 36 | 1.21x | 24 | 11 |
+| thor-master-gt, GPU thread off | 47 | 0.93x | 17 | 28 |
+| thor-master-gt, one frame ahead | 47 | 1.08x | 29 | 15 |
 
 Crashed states: master 0, RF 2, thor-master-gt off 0, thor-master-gt one ahead 0.
 
@@ -52,28 +52,28 @@ Crashed states: master 0, RF 2, thor-master-gt off 0, thor-master-gt one ahead 0
 | Hey Pikmin | 1500 | 2.77 | 2.21 | 2.62 | 2.27 | differ | differ |
 | Hot Wheels: World's Best Driver | 7200 | 4.36 | 9.79 | 3.15 | 1.94 | differ | same |
 | Hyrule Warriors Legends | 4800 | 4.82 | 3.51 | 3.87 | 3.75 | differ | same |
-| Ice Age: Continental Drift: Arctic Games | 4200 | 3.97 | 3.32 | 3.70 |  | differ | differ |
-| Jaws: Ultimate Predator | 1800 | | | | | pending | |
-| Jewel Master: Cradle of Egypt 2 3D | 7200 | | | | | pending | |
+| Ice Age: Continental Drift: Arctic Games | 4200 | 3.97 | 3.32 | 3.70 | 3.18 | differ | differ |
+| Jaws: Ultimate Predator | 1800 | 1.67 | 1.56 | 1.51 | 1.53 | differ | same |
+| Jewel Master: Cradle of Egypt 2 3D | 7200 | 1.40 | 0.79 | 0.31 | 0.22 | same | same |
 | Jewel Master: Cradle of Rome 2 | 600 | 3.06 | 1.41 | 0.33 | 0.34 | same | same |
 | Kid Icarus: Uprising | 4500 | 7.27 | 1.39 | 1.38 | 1.17 | differ | differ |
-| Kung Fu Panda: Showdown of Legendary Legends | 3900 | | | | | pending | |
-| Legend of Zelda The: A Link Between Worlds | 7200 | | | | | pending | |
+| Kung Fu Panda: Showdown of Legendary Legends | 3900 | 6.06 | 3.33 | 3.41 | 3.09 | differ | differ |
+| Legend of Zelda The: A Link Between Worlds | 7200 | 1.35 | 1.12 | 1.24 | 0.94 | differ | differ |
 | Lord of Magna: Maiden Heaven | 7200 | 8.07 | 5.34 | 4.17 | 3.28 | same | differ |
 | Luigi's Mansion: Dark Moon | 600 | 41.70 | crash | 10.85 | 11.03 |  | differ |
-| Mahjong Cub3D | 2400 | | | | | pending | |
+| Mahjong Cub3D | 2400 | 2.05 | 0.98 | 1.62 | 1.29 | differ | differ |
 | Mario Golf: World Tour | 5700 | 6.06 | 3.89 | 5.94 | 5.25 | differ | differ |
-| Mario Kart 7 | 2100 | | | | | pending | |
+| Mario Kart 7 | 2100 | 2.88 | 1.55 | 2.46 | 2.15 | differ | differ |
 | Mario Tennis Open | 5700 | 5.70 | 2.77 | 5.58 | 5.20 | differ | differ |
-| Metal Gear Solid: Snake Eater 3D | 1500 | | | | | pending | |
+| Metal Gear Solid: Snake Eater 3D | 1500 | 4.04 | 2.24 | 3.43 | 2.54 | differ | differ |
 | Metroid Prime: Federation Force | 4200 | 10.34 | 8.25 | 2.12 | 1.83 | differ | differ |
-| Monster 4x4 3D | 1500 | | | | | pending | |
+| Monster 4x4 3D | 1500 | 4.48 | 1.90 | 3.08 | 3.19 | differ | differ |
 | Monster Hunter 3 Ultimate | 2100 | 5.65 | crash | 5.02 | 3.36 |  | differ |
-| Monster Hunter 4 Ultimate | 7200 | | | | | pending | |
+| Monster Hunter 4 Ultimate | 7200 | 3.18 | 2.24 | 2.77 | 2.24 | differ | differ |
 | Monster Hunter Stories | 7200 | 6.33 | 1.61 | 5.86 | 4.47 | differ | differ |
-| Moshi Monsters: Katsuma Unleashed | 3600 | | | | | pending | |
+| Moshi Monsters: Katsuma Unleashed | 3600 | 2.71 | 1.55 | 2.01 | 1.57 | differ | differ |
 | NASCAR Unleashed | 6300 | 9.13 | 7.91 | 2.38 | 1.85 | differ | differ |
-| New Super Mario Bros. 2 | 7200 | | | | | pending | |
+| New Super Mario Bros. 2 | 7200 | 2.01 | 1.17 | 1.48 | 1.49 | differ | differ |
 | Nintendogs Cats: French Bulldog New Friends | 6900 | 10.20 | 5.11 | 7.56 | 4.99 | differ | differ |
 | Nintendogs Cats: Golden Retriever New Friends | 1800 | 9.88 | 5.07 | 7.32 | 4.64 | differ | differ |
 | Nintendogs Cats: Toy Poodle New Friends | 3000 | 9.96 | 5.29 | 7.32 | 4.66 | differ | differ |
