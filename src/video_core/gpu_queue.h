@@ -139,6 +139,7 @@ public:
 private:
     bool OnHost() const;
     void RunUntil(u64 seq);
+    void NoteHostLoad(std::chrono::steady_clock::time_point now);
 
     GpuMode mode;
     Runner runner;
@@ -151,6 +152,9 @@ private:
     std::chrono::microseconds guest_spin{1000};
     std::chrono::microseconds host_spin{};
     bool measure = false;
+    std::atomic<bool> host_saturated = false;
+    std::chrono::steady_clock::time_point load_since{};
+    std::chrono::nanoseconds load_cpu{};
 
     mutable std::mutex mutex;
     std::condition_variable changed;
