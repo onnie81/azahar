@@ -291,6 +291,10 @@ void RasterizerVulkan::SyncDrawState() {
     pipeline_info.state.depth_stencil.depth_write_enable.Assign(write_enable);
 }
 
+/// How many more vertices than it draws a draw's vertex range may hold for its float attributes to
+/// be measured
+constexpr u32 MeasuredRangeRatio = 4;
+
 void RasterizerVulkan::SetupVertexArray() {
     const auto [vs_input_index_min, vs_input_index_max, vs_input_size] = vertex_info;
     auto [array_ptr, array_offset, invalidate] = stream_buffer.Map(vs_input_size, 16);
@@ -311,6 +315,7 @@ void RasterizerVulkan::SetupVertexArray() {
     layout.binding_count = 0;
     layout.attribute_count = 16;
     enable_attributes.fill(false);
+    input_bounds.BeginVertexArray();
 
     u32 buffer_offset = 0;
     for (const auto& loader : vertex_attributes.attribute_loaders) {
@@ -320,6 +325,8 @@ void RasterizerVulkan::SetupVertexArray() {
 
         // Analyze the attribute loader by checking which attributes it provides
         u32 offset = 0;
+        u64 float_words = 0;
+        u16 float_regs = 0;
         for (u32 comp = 0; comp < loader.component_count && comp < 12; comp++) {
             const u32 attribute_index = loader.GetComponent(comp);
             if (attribute_index >= 12) {
@@ -346,6 +353,11 @@ void RasterizerVulkan::SetupVertexArray() {
             attribute.offset.Assign(offset);
             attribute.type.Assign(format);
             attribute.size.Assign(size);
+            if (format == Pica::PipelineRegs::VertexAttributeFormat::FLOAT) {
+                float_words |= offset / 4 + size <= 64 ? ((u64{1} << size) - 1) << (offset / 4)
+                                                       : ~u64{0};
+                float_regs |= static_cast<u16>(1u << input_reg);
+            }
 
             enable_attributes[input_reg] = true;
             offset += vertex_attributes.GetStride(attribute_index);
@@ -377,6 +389,16 @@ void RasterizerVulkan::SetupVertexArray() {
             for (std::size_t vertex = 0; vertex < vertex_num; vertex++) {
                 std::memcpy(dst_ptr + vertex * aligned_stride, src_ptr + vertex * loader.byte_count,
                             loader.byte_count);
+            }
+        }
+        // The magnitudes only matter for sanitized multiplies. Not measured for a range much larger
+        // than what the draw reads, where measuring costs more than the plain multiplies save.
+        if (accurate_mul) {
+            if (vertex_num <= MeasuredRangeRatio * regs.pipeline.num_vertices) {
+                input_bounds.AddLoader(src_ptr, loader.byte_count, vertex_num, float_words,
+                                       float_regs);
+            } else {
+                input_bounds.AddUnmeasured(float_words, float_regs);
             }
         }
 
@@ -422,6 +444,7 @@ void RasterizerVulkan::SetupFixedAttribs() {
 
                 const u32 data_size = sizeof(float) * static_cast<u32>(data.size());
                 std::memcpy(fixed_ptr + offset, data.data(), data_size);
+                input_bounds.AddFixed(reg, data);
 
                 VertexAttribute& attribute = layout.attributes[reg];
                 attribute.binding.Assign(layout.binding_count);
@@ -465,8 +488,14 @@ void RasterizerVulkan::SetupFixedAttribs() {
 
 bool RasterizerVulkan::SetupVertexShader() {
     MICROPROFILE_SCOPE(Vulkan_VS);
-    return pipeline_cache.UseProgrammableVertexShader(regs, pica.vs_setup,
-                                                      pipeline_info.state.vertex_layout);
+    if (pica.vs_setup.uniforms_dirty) {
+        input_bounds.InvalidateUniforms();
+    }
+    return pipeline_cache.UseProgrammableVertexShader(
+        regs, pica.vs_setup, pipeline_info.state.vertex_layout,
+        [this](const Pica::Shader::Generator::GLSL::BoundedReads& reads) {
+            return accurate_mul && input_bounds.Check(reads, pica.vs_setup);
+        });
 }
 
 bool RasterizerVulkan::SetupGeometryShader() {

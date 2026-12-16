@@ -960,7 +960,8 @@ std::string GenerateVertexShader(const ShaderSetup& setup, const PicaVSConfig& c
 
     auto program_source = DecompileProgram(setup.GetProgramCode(), setup.GetSwizzleData(),
                                            config.state.main_offset, get_input_reg, get_output_reg,
-                                           extra.sanitize_mul, config.state.bool_uniforms);
+                                           extra.sanitize_mul, config.state.bool_uniforms,
+                                           config.state.bounded_inputs != 0);
 
     if (program_source.empty()) {
         return "";

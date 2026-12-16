@@ -663,9 +663,11 @@ ExtraVSConfig PipelineCache::CalcExtraConfig(const PicaVSConfig& config) {
 
 bool PipelineCache::UseProgrammableVertexShader(const Pica::RegsInternal& regs,
                                                 Pica::ShaderSetup& setup,
-                                                const VertexLayout& layout) {
+                                                const VertexLayout& layout,
+                                                const std::function<bool(
+                                                    const GLSL::BoundedReads&)>& inputs_bounded) {
 
-    auto res = curr_disk_cache->UseProgrammableVertexShader(regs, setup, layout);
+    auto res = curr_disk_cache->UseProgrammableVertexShader(regs, setup, layout, inputs_bounded);
 
     if (res.has_value()) {
         current_shaders[ProgramType::VS] = (*res).second.shader;
