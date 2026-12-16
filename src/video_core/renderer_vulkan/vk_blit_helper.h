@@ -53,6 +53,7 @@ struct GuestWordsCopy {
     u32 src_rows;
     u32 dst_first_row;
     u32 dst_rows;
+    u32 dest_offset = 0; ///< Added to a source word's address for its address in dest
 };
 
 class BlitHelper {

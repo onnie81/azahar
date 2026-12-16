@@ -162,6 +162,10 @@ public:
     /// Writes the deferred downloads that touch the range to memory, and those before them.
     void CompleteDownloads(PAddr addr, u32 size);
 
+    /// Fills the interval of a surface on the GPU from the source of the deferred DMA that wrote
+    /// it, while that source still holds what it copied. False when that does not apply.
+    bool ValidateFromDma(SurfaceId surface_id, SurfaceInterval interval);
+
     /// Flush all cached resources tracked by this cache manager
     void FlushAll();
 
@@ -469,6 +473,8 @@ private:
         PAddr copy_to;
         DeferredStaging staging;
         bool needs_conversion;
+        SurfaceId source;
+        u64 source_tick;
     };
     std::deque<PendingDownload> pending_downloads;
     u64 pending_bytes = 0;

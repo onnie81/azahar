@@ -1258,7 +1258,7 @@ void BlitHelper::GuestWords(Surface& source, Surface& dest, vk::Buffer buffer, u
         .src_base = word(src_rows.offset),
         .src_stencil_base = word(src_rows.offset + src_rows.texels * 4),
         .src_format = (src_depth ? 1u : 0u) | (source.is_tiled ? 0u : 2u),
-        .dst_addr = dest.addr,
+        .dst_addr = dest.addr - copy.dest_offset,
         .dst_width = dest.width,
         .dst_height = dest.height,
         .dst_first_row = copy.dst_first_row,

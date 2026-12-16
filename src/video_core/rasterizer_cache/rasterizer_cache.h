@@ -1303,6 +1303,11 @@ void RasterizerCache<T>::ValidateSurface(SurfaceId surface_id, PAddr addr, u32 s
             continue;
         }
 
+        if (ValidateFromDma(surface_id, interval)) {
+            notify_validated(interval);
+            continue;
+        }
+
         CompleteDownloads(params.addr, params.size);
         if (!RelayoutSurface(surface_id, params) &&
             !ValidateFromWriters(surface_id, interval, params.GetInterval())) {
@@ -1992,6 +1997,8 @@ bool RasterizerCache<T>::DeferDmaCopy(PAddr src, PAddr dst, u32 size) {
             .copy_to = dst,
             .staging = runtime.DeferDownload(staging),
             .needs_conversion = runtime.NeedsConversion(surface),
+            .source = owner_id,
+            .source_tick = surface.modification_tick,
         });
         pending_bytes += size;
         dirty_regions -= interval;
@@ -2035,6 +2042,64 @@ void RasterizerCache<T>::CompleteDownloads(PAddr addr, u32 size) {
             std::memcpy(copy.GetWriteBytes(length).data(), source_bytes.data(), length);
         }
     }
+}
+
+template <class T>
+bool RasterizerCache<T>::ValidateFromDma(SurfaceId surface_id, SurfaceInterval interval) {
+    if (pending_downloads.empty() || use_custom_textures ||
+        custom_tex_manager.HasImportedMaterials()) {
+        return false;
+    }
+    // Words the GPU wrote since are the GPU's, not the DMA's
+    const auto written = RangeFromInterval(dirty_regions, interval);
+    if (written.begin() != written.end()) {
+        return false;
+    }
+    const PAddr start = boost::icl::first(interval);
+    const PAddr end = boost::icl::last_next(interval);
+    for (auto it = pending_downloads.rbegin(); it != pending_downloads.rend(); ++it) {
+        const u32 length = it->end - it->start;
+        if (end <= it->copy_to || it->copy_to + length <= start) {
+            continue;
+        }
+        // The latest DMA to these words must have written all of them
+        if (start < it->copy_to || end > it->copy_to + length || !it->source) {
+            return false;
+        }
+        Surface& source = slot_surfaces[it->source];
+        Surface& dest = slot_surfaces[surface_id];
+        const u32 offset = it->copy_to - it->start;
+        if (source.modification_tick != it->source_tick) {
+            return false;
+        }
+        if (runtime.CanCopyGuestWords(source, dest, start - offset, end - offset, offset)) {
+            runtime.CopyGuestWords(source, dest, start - offset, end - offset, offset);
+            return true;
+        }
+        // Rows laid out the same on both sides copy as they are
+        const SurfaceInterval source_interval{start - offset, end - offset};
+        const SurfaceParams source_params = source.FromInterval(source_interval);
+        const SurfaceParams dest_params = dest.FromInterval(interval);
+        if (source.pixel_format != dest.pixel_format || source.is_tiled != dest.is_tiled ||
+            source.res_scale != dest.res_scale || source.sample_count != 1 ||
+            dest.sample_count != 1 || source_params.GetInterval() != source_interval ||
+            dest_params.GetInterval() != interval || source_params.width != dest_params.width ||
+            source_params.height != dest_params.height) {
+            return false;
+        }
+        const auto source_rect = source.GetScaledSubRect(source_params);
+        const auto dest_rect = dest.GetScaledSubRect(dest_params);
+        const TextureCopy copy = {
+            .src_level = source.LevelOf(start - offset),
+            .dst_level = dest.LevelOf(start),
+            .src_offset = {source_rect.left, source_rect.bottom},
+            .dst_offset = {dest_rect.left, dest_rect.bottom},
+            .extent = {source_rect.GetWidth(), source_rect.GetHeight()},
+        };
+        runtime.CopyTextures(source, dest, copy);
+        return true;
+    }
+    return false;
 }
 
 template <class T>
@@ -2137,6 +2202,11 @@ void RasterizerCache<T>::UnregisterSurface(SurfaceId surface_id) {
 
     surface.flags &= ~SurfaceFlagBits::Registered;
     RecordDebugOp(SurfaceOp::Unregister, surface.addr, surface.end, &surface);
+    for (PendingDownload& pending : pending_downloads) {
+        if (pending.source == surface_id) {
+            pending.source = {};
+        }
+    }
     SurfaceBase::state_epoch++;
     ForEachPage(surface.addr, surface.size, [this, surface_id](u64 page) {
         const auto page_it = page_table.find(page);

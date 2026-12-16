@@ -82,11 +82,11 @@ public:
         return false;
     }
 
-    bool CanCopyGuestWords(const Surface&, const Surface&, PAddr, PAddr) const {
+    bool CanCopyGuestWords(const Surface&, const Surface&, PAddr, PAddr, u32 = 0) const {
         return false;
     }
 
-    void CopyGuestWords(Surface&, Surface&, PAddr, PAddr) {}
+    void CopyGuestWords(Surface&, Surface&, PAddr, PAddr, u32 = 0) {}
 
     /// Fills the rectangle of the texture with the clear value provided
     void ClearTexture(Surface& surface, const VideoCore::TextureClear& clear);
