@@ -163,12 +163,13 @@ public:
     bool Relayout(std::span<const VideoCore::RelayoutSource<Surface>> sources, Surface& dest,
                   const VideoCore::SurfaceParams& dest_info, std::span<const u8> guest);
     /// Whether CopyGuestWords supports these surfaces and words.
-    bool CanCopyGuestWords(const Surface& source, const Surface& dest, PAddr start,
-                           PAddr end) const;
+    bool CanCopyGuestWords(const Surface& source, const Surface& dest, PAddr start, PAddr end,
+                           u32 dest_offset = 0) const;
 
     /// Writes the guest words [start, end) that source holds into dest on the GPU, as a readback
-    /// to guest memory and an upload would.
-    void CopyGuestWords(Surface& source, Surface& dest, PAddr start, PAddr end);
+    /// to guest memory and an upload would, each at its address plus dest_offset.
+    void CopyGuestWords(Surface& source, Surface& dest, PAddr start, PAddr end,
+                        u32 dest_offset = 0);
 
     /// Fills the rectangle of the texture with the clear value provided
     bool ClearTexture(Surface& surface, const VideoCore::TextureClear& clear);

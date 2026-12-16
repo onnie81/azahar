@@ -596,8 +596,10 @@ GuestRows RowsOf(const Surface& surface, PAddr start, PAddr end) {
 } // Anonymous namespace
 
 bool TextureRuntime::CanCopyGuestWords(const Surface& source, const Surface& dest, PAddr start,
-                                       PAddr end) const {
+                                       PAddr end, u32 dest_offset) const {
     const auto supported = [&](const Surface& surface, bool as_dest) {
+        const PAddr first = as_dest ? start + dest_offset : start;
+        const PAddr last = as_dest ? end + dest_offset : end;
         const PixelFormat format = surface.pixel_format;
         const bool word_format =
             format == PixelFormat::RGBA8 ||
@@ -611,19 +613,21 @@ bool TextureRuntime::CanCopyGuestWords(const Surface& source, const Surface& des
              format == PixelFormat::IA4 || format == PixelFormat::IA8 ||
              format == PixelFormat::RG8) &&
             surface.traits.native == vk::Format::eR8G8B8A8Unorm && !surface.traits.needs_conversion;
-        return (word_format || texture_format || depth_format) && start >= surface.addr &&
-               end <= surface.addr + surface.width * surface.height * surface.GetFormatBpp() / 8 &&
+        return (word_format || texture_format || depth_format) && first >= surface.addr &&
+               last <= surface.addr + surface.width * surface.height * surface.GetFormatBpp() / 8 &&
                surface.width == surface.stride && surface.res_scale == 1 &&
                surface.sample_count == 1;
     };
-    return start % 4 == 0 && end % 4 == 0 && start < end && supported(source, false) &&
-           supported(dest, true) && source.Image() != dest.Image();
+    return start % 4 == 0 && end % 4 == 0 && dest_offset % 4 == 0 && start < end &&
+           supported(source, false) && supported(dest, true) && source.Image() != dest.Image();
 }
 
-void TextureRuntime::CopyGuestWords(Surface& source, Surface& dest, PAddr start, PAddr end) {
+void TextureRuntime::CopyGuestWords(Surface& source, Surface& dest, PAddr start, PAddr end,
+                                    u32 dest_offset) {
     const GuestRows src = RowsOf(source, start, end);
-    const GuestRows dst = RowsOf(dest, start, end);
-    const GuestWordsCopy copy{start, end, src.first_row, src.rows, dst.first_row, dst.rows};
+    const GuestRows dst = RowsOf(dest, start + dest_offset, end + dest_offset);
+    const GuestWordsCopy copy{start,         end,      src.first_row, src.rows,
+                              dst.first_row, dst.rows, dest_offset};
     const u32 size = BlitHelper::GuestWordsStaging(copy, source.width, dest.width);
     const auto staging = FindStaging(size, false);
     blit_helper.GuestWords(source, dest, download_buffer.Handle(),
