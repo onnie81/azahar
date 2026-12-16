@@ -1,6 +1,6 @@
 # Thor performance: master, RF and thor-master-gt
 
-Mean frame time in ms, lower is faster. 27 of 61 states measured, last result 2026-12-16 02:51 UTC.
+Mean frame time in ms, lower is faster. 38 of 61 states measured, last result 2026-12-16 03:21 UTC.
 
 | Build | Commit |
 |---|---|
@@ -14,16 +14,16 @@ Thor, Turnip v27.0.0-R3. Each state is loaded from a save state and run for 450 
 
 | Build | States | Median speed | Faster by 2% or more | Slower by 2% or more |
 |---|---|---|---|---|
-| RF | 25 | 1.56x | 18 | 7 |
-| thor-master-gt, GPU thread off | 27 | 1.36x | 27 | 0 |
-| thor-master-gt, one frame ahead | 27 | 2.25x | 27 | 0 |
+| RF | 36 | 1.45x | 27 | 9 |
+| thor-master-gt, GPU thread off | 38 | 1.26x | 38 | 0 |
+| thor-master-gt, one frame ahead | 38 | 2.05x | 38 | 0 |
 
 ## Against RF
 
 | Build | States | Median speed | Faster by 2% or more | Slower by 2% or more |
 |---|---|---|---|---|
-| thor-master-gt, GPU thread off | 25 | 1.17x | 13 | 11 |
-| thor-master-gt, one frame ahead | 25 | 1.61x | 20 | 5 |
+| thor-master-gt, GPU thread off | 36 | 0.96x | 15 | 19 |
+| thor-master-gt, one frame ahead | 36 | 1.21x | 24 | 11 |
 
 Crashed states: master 0, RF 2, thor-master-gt off 0, thor-master-gt one ahead 0.
 
@@ -37,22 +37,22 @@ Crashed states: master 0, RF 2, thor-master-gt off 0, thor-master-gt one ahead 0
 | Ben 10: Omniverse 2 | 7200 | 3.53 | 5.15 | 3.14 | 1.50 | differ | differ |
 | Big Hero 6: Battle in the Bay | 5400 | 5.53 | 7.03 | 4.96 | 1.16 | differ | differ |
 | Bravely Default | 4500 | 4.28 | 4.77 | 4.07 | 2.97 | same | differ |
-| Captain America: Super Soldier | 6900 | 6.06 | 1.23 | 5.45 |  | differ | differ |
-| Castlevania: Lords of Shadow: Mirror of Fate | 4800 | | | | | pending | |
-| Classic Games Overload: Card Puzzle Edition | 900 | | | | | pending | |
-| Disney Magical World 2 | 600 | | | | | pending | |
+| Captain America: Super Soldier | 6900 | 6.06 | 1.23 | 5.46 | 4.86 | differ | differ |
+| Castlevania: Lords of Shadow: Mirror of Fate | 4800 | 10.47 | 3.30 | 8.81 | 7.25 | differ | differ |
+| Classic Games Overload: Card Puzzle Edition | 900 | 3.20 | 4.21 | 2.82 | 2.19 | differ | differ |
+| Disney Magical World 2 | 600 | 4.91 | 3.70 | 4.02 | 3.77 | differ | same |
 | Driver: Renegade | 5100 | 2.78 | 2.55 | 2.68 | 2.08 | differ | differ |
-| FIFA Soccer 13 | 6900 | | | | | pending | |
-| Finding Nemo: Escape to the Big Blue: Special Edition | 600 | | | | | pending | |
+| FIFA Soccer 13 | 6900 | 2.69 | 1.31 | 2.47 | 2.14 | differ | differ |
+| Finding Nemo: Escape to the Big Blue: Special Edition | 600 | 5.17 | 2.62 | 3.70 | 3.37 | same | same |
 | Fire Emblem Echoes: Shadows of Valentia | 7200 | 7.64 | 1.59 | 1.65 | 1.47 | differ | differ |
 | Fire Emblem Fates: Special Edition | 1800 | 5.43 | 1.18 | 1.27 | 0.88 | differ | differ |
-| Frogger 3D | 6000 | | | | | pending | |
-| Frozen: Olaf's Quest | 6600 | | | | | pending | |
-| Heroes of Ruin | 3900 | | | | | pending | |
-| Hey Pikmin | 1500 | | | | | pending | |
+| Frogger 3D | 6000 | 5.01 | 3.62 | 3.66 | 3.49 | differ | differ |
+| Frozen: Olaf's Quest | 6600 | 4.20 | 5.87 | 3.89 | 1.81 | differ | differ |
+| Heroes of Ruin | 3900 | 2.60 | 2.29 | 2.37 | 1.82 | differ | differ |
+| Hey Pikmin | 1500 | 2.77 | 2.21 | 2.62 | 2.27 | differ | differ |
 | Hot Wheels: World's Best Driver | 7200 | 4.36 | 9.79 | 3.15 | 1.94 | differ | same |
-| Hyrule Warriors Legends | 4800 | | | | | pending | |
-| Ice Age: Continental Drift: Arctic Games | 4200 | | | | | pending | |
+| Hyrule Warriors Legends | 4800 | 4.82 | 3.51 | 3.87 | 3.75 | differ | same |
+| Ice Age: Continental Drift: Arctic Games | 4200 | 3.97 | 3.32 | 3.70 |  | differ | differ |
 | Jaws: Ultimate Predator | 1800 | | | | | pending | |
 | Jewel Master: Cradle of Egypt 2 3D | 7200 | | | | | pending | |
 | Jewel Master: Cradle of Rome 2 | 600 | 3.06 | 1.41 | 0.33 | 0.34 | same | same |
