@@ -139,7 +139,6 @@ public:
 private:
     bool OnHost() const;
     void RunUntil(u64 seq);
-    void UpdateSpin(std::chrono::steady_clock::time_point now);
 
     GpuMode mode;
     Runner runner;
@@ -152,14 +151,6 @@ private:
     std::chrono::microseconds guest_spin{1000};
     std::chrono::microseconds host_spin{};
     bool measure = false;
-    std::atomic<int> host_tid = 0;
-    bool spinning = true;
-    int windows_off = 0;
-    int backoff = 4;
-    int window_tid = 0;
-    s64 window_wait = 0;
-    s64 window_runs = 0;
-    std::chrono::steady_clock::time_point window_start{};
 
     mutable std::mutex mutex;
     std::condition_variable changed;
