@@ -1,6 +1,6 @@
 # Thor performance: master, RF and thor-master-gt
 
-Mean frame time in ms, lower is faster. 49 of 61 states measured, last result 2026-12-16 03:51 UTC.
+Mean frame time in ms, lower is faster. 61 of 61 states measured, last result 2026-12-16 04:16 UTC.
 
 | Build | Commit |
 |---|---|
@@ -14,16 +14,16 @@ Thor, Turnip v27.0.0-R3. Each state is loaded from a save state and run for 450 
 
 | Build | States | Median speed | Faster by 2% or more | Slower by 2% or more |
 |---|---|---|---|---|
-| RF | 47 | 1.56x | 38 | 9 |
-| thor-master-gt, GPU thread off | 49 | 1.25x | 49 | 0 |
-| thor-master-gt, one frame ahead | 49 | 1.68x | 49 | 0 |
+| RF | 59 | 1.76x | 50 | 9 |
+| thor-master-gt, GPU thread off | 61 | 1.22x | 61 | 0 |
+| thor-master-gt, one frame ahead | 61 | 1.59x | 61 | 0 |
 
 ## Against RF
 
 | Build | States | Median speed | Faster by 2% or more | Slower by 2% or more |
 |---|---|---|---|---|
-| thor-master-gt, GPU thread off | 47 | 0.93x | 17 | 28 |
-| thor-master-gt, one frame ahead | 47 | 1.08x | 29 | 15 |
+| thor-master-gt, GPU thread off | 59 | 0.90x | 17 | 40 |
+| thor-master-gt, one frame ahead | 59 | 1.02x | 31 | 24 |
 
 Crashed states: master 0, RF 2, thor-master-gt off 0, thor-master-gt one ahead 0.
 
@@ -77,21 +77,21 @@ Crashed states: master 0, RF 2, thor-master-gt off 0, thor-master-gt one ahead 0
 | Nintendogs Cats: French Bulldog New Friends | 6900 | 10.20 | 5.11 | 7.56 | 4.99 | differ | differ |
 | Nintendogs Cats: Golden Retriever New Friends | 1800 | 9.88 | 5.07 | 7.32 | 4.64 | differ | differ |
 | Nintendogs Cats: Toy Poodle New Friends | 3000 | 9.96 | 5.29 | 7.32 | 4.66 | differ | differ |
-| Paddington: Adventures in London | 1800 | | | | | pending | |
-| Petz Countryside | 7200 | | | | | pending | |
+| Paddington: Adventures in London | 1800 | 4.22 | 2.03 | 2.84 | 2.64 | same | same |
+| Petz Countryside | 7200 | 3.78 | 1.70 | 2.93 | 2.81 | differ | differ |
 | Pilotwings Resort | 6300 | 5.83 | 3.30 | 1.39 | 1.29 | differ | differ |
-| Pinball Hall of Fame: The Williams Collection | 7200 | | | | | pending | |
-| Planes: Fire Rescue | 2700 | | | | | pending | |
+| Pinball Hall of Fame: The Williams Collection | 7200 | 2.16 | 0.91 | 1.92 | 1.64 | differ | differ |
+| Planes: Fire Rescue | 2700 | 3.72 | 1.80 | 3.34 | 2.93 | differ | differ |
 | Professor Layton and the Azran Legacy | 900 | 0.84 | 0.46 | 0.66 | 0.47 | differ | differ |
-| Real Heroes: Firefighter 3D | 7200 | | | | | pending | |
-| Senran Kagura 2: Deep Crimson | 5100 | | | | | pending | |
+| Real Heroes: Firefighter 3D | 7200 | 6.12 | 1.62 | 5.67 | 4.44 | differ | differ |
+| Senran Kagura 2: Deep Crimson | 5100 | 3.33 | 2.60 | 2.71 | 2.36 | same | same |
 | Sonic All-Stars Racing Transformed | 4500 | 10.51 | 2.28 | 9.39 | 6.49 | differ | differ |
-| SpongeBob HeroPants | 7200 | | | | | pending | |
-| Super Mario 3D Land | 6600 | | | | | pending | |
-| Tenkai Knights: Brave Battle | 3600 | | | | | pending | |
+| SpongeBob HeroPants | 7200 | 4.89 | 0.71 | 4.45 | 4.02 | differ | differ |
+| Super Mario 3D Land | 6600 | 2.04 | 1.47 | 1.90 | 1.46 | differ | differ |
+| Tenkai Knights: Brave Battle | 3600 | 5.31 | 3.96 | 4.22 | 3.21 | differ | differ |
 | Tom Clancy's Ghost Recon: Shadow Wars | 5100 | 5.58 | 17.89 | 2.56 | 2.41 | differ | differ |
-| Top Trumps: NBA All Stars | 7200 | | | | | pending | |
-| Wipeout 2 | 2400 | | | | | pending | |
+| Top Trumps: NBA All Stars | 7200 | 1.02 | 0.52 | 0.90 | 0.59 | differ | differ |
+| Wipeout 2 | 2400 | 3.01 | 1.20 | 2.61 | 2.38 | differ | differ |
 
 Pictures: whether the screenshots at frames 40 and 420 match master's.
 
