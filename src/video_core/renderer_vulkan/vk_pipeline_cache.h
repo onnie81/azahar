@@ -78,7 +78,10 @@ public:
 
     /// Binds a PICA decompiled vertex shader
     bool UseProgrammableVertexShader(const Pica::RegsInternal& regs, Pica::ShaderSetup& setup,
-                                     const VertexLayout& layout);
+                                     const VertexLayout& layout,
+                                     const std::function<bool(
+                                         const Pica::Shader::Generator::GLSL::BoundedReads&)>&
+                                         inputs_bounded);
 
     /// Binds a passthrough vertex shader
     void UseTrivialVertexShader();

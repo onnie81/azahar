@@ -2,8 +2,15 @@
 // Licensed under GPLv2 or any later version
 // Refer to the misc/licenses/gplv2.txt file included.
 
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <limits>
 #include <map>
+#include <optional>
 #include <set>
+#include <string_view>
+#include <vector>
 #include <string>
 #include <tuple>
 #include <utility>
@@ -198,6 +205,476 @@ private:
     }
 };
 
+/**
+ * Upper bounds on the magnitudes of the temporaries, followed through the program the way the
+ * generated code runs it, with the inputs and the float uniforms within BoundedInputMagnitude. Where
+ * both factors of a multiply are finite on every path, its plain product is the sanitized one.
+ */
+class MultiplyBounds {
+public:
+    MultiplyBounds(const std::set<Subroutine>& subroutines, const ProgramCode& program_code,
+                   const SwizzleData& swizzle_data, u32 main_offset, u32 folded_bools)
+        : subroutines(subroutines), program_code(program_code), swizzle_data(swizzle_data),
+          folded_bools(folded_bools), largest(PROGRAM_END, -1.0) {
+        Bounds temps;
+        temps.fill(1.0);
+        Call(GetSubroutine(main_offset, PROGRAM_END), temps);
+    }
+
+    bool IsPlain(u32 offset) const {
+        return !failed && largest[offset] >= 0.0 && largest[offset] != Unbounded;
+    }
+
+    bool Any() const {
+        for (u32 offset = 0; offset < PROGRAM_END; ++offset) {
+            if (IsPlain(offset)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    BoundedReads Reads() const {
+        return {uniforms_read, inputs_read};
+    }
+
+private:
+    using Bounds = std::array<double, 16>;
+
+    struct Block {
+        u32 end;
+        std::optional<u32> next;
+    };
+    using Blocks = std::map<u32, Block>;
+
+    /// The jump targets of a subroutine with jumps, and what reaches them
+    struct Labels {
+        const Blocks& blocks;
+        std::map<u32, Bounds> at{};
+        std::map<u32, u32> changes{};
+        std::set<u32> pending{};
+        std::optional<Bounds> returned{};
+
+        void Reach(u32 label, const Bounds& temps) {
+            if (!blocks.contains(label)) {
+                Join(returned, temps);
+                return;
+            }
+            const auto [it, inserted] = at.try_emplace(label, temps);
+            if (inserted) {
+                pending.insert(label);
+                return;
+            }
+            const bool widen = changes[label] >= LabelChanges;
+            bool changed = false;
+            for (std::size_t i = 0; i < temps.size(); ++i) {
+                if (temps[i] > it->second[i]) {
+                    it->second[i] = widen ? Unbounded : temps[i];
+                    changed = true;
+                }
+            }
+            if (changed) {
+                ++changes[label];
+                pending.insert(label);
+            }
+        }
+    };
+
+    static constexpr double Unbounded = std::numeric_limits<double>::infinity();
+    static constexpr double LargestFinite = 0x1p126;
+    static constexpr double Rounding = 1.0 + 0x1p-20;
+    static constexpr u32 LoopIterations = 256;
+    static constexpr u32 LabelChanges = 32;
+    static constexpr u64 StepLimit = u64{1} << 22;
+
+    static double Limit(double bound) {
+        bound *= Rounding;
+        return bound < LargestFinite ? bound : Unbounded;
+    }
+
+    static void Join(std::optional<Bounds>& into, const Bounds& from) {
+        if (!into) {
+            into = from;
+            return;
+        }
+        for (std::size_t i = 0; i < from.size(); ++i) {
+            (*into)[i] = std::max((*into)[i], from[i]);
+        }
+    }
+
+    double Source(const SourceRegister& reg, u32 address_register_index, const Bounds& temps) {
+        switch (reg.GetRegisterType()) {
+        case RegisterType::Temporary:
+            return temps[reg.GetIndex()];
+        case RegisterType::Input:
+            inputs_read |= static_cast<u16>(1u << reg.GetIndex());
+            break;
+        case RegisterType::FloatUniform:
+            if (address_register_index != 0) {
+                uniforms_read.set();
+            } else {
+                uniforms_read.set(reg.GetIndex());
+            }
+            break;
+        default:
+            break;
+        }
+        return BoundedInputMagnitude;
+    }
+
+    static void Write(const SwizzlePattern& swizzle, const DestRegister& dest, double value,
+                      Bounds& temps) {
+        if (dest.GetRegisterType() != RegisterType::Temporary) {
+            return;
+        }
+        u32 enabled = 0;
+        for (int i = 0; i < 4; ++i) {
+            enabled += swizzle.DestComponentEnabled(i) ? 1 : 0;
+        }
+        double& temp = temps[dest.GetIndex()];
+        if (enabled == 4) {
+            temp = value;
+        } else if (enabled != 0) {
+            temp = std::max(temp, value);
+        }
+    }
+
+    const Subroutine& GetSubroutine(u32 begin, u32 end) const {
+        auto iter = subroutines.find(Subroutine{begin, end});
+        ASSERT(iter != subroutines.end());
+        return *iter;
+    }
+
+    std::optional<bool> UniformBool(u32 index, bool invert_test) const {
+        if (folded_bools & FOLDED_BOOLS) {
+            return (((folded_bools >> index) & 1u) != 0u) != invert_test;
+        }
+        return std::nullopt;
+    }
+
+    void Factors(u32 offset, double a, double b) {
+        largest[offset] = std::max({largest[offset], a, b});
+    }
+
+    void Arithmetic(u32 offset, const Instruction& instr, const SwizzlePattern& swizzle,
+                    Bounds& temps) {
+        const bool inverted =
+            (instr.opcode.Value().GetInfo().subtype & OpCode::Info::SrcInversed) != 0;
+        const u32 address = instr.common.address_register_index;
+        const double a = Source(instr.common.GetSrc1(inverted), !inverted * address, temps);
+        const double b = Source(instr.common.GetSrc2(inverted), inverted * address, temps);
+        double value = Unbounded;
+        switch (instr.opcode.Value().EffectiveOpCode()) {
+        case OpCode::Id::ADD:
+            value = Limit(a + b);
+            break;
+        case OpCode::Id::MUL:
+            Factors(offset, a, b);
+            value = Limit(a * b);
+            break;
+        case OpCode::Id::DP3:
+            Factors(offset, a, b);
+            value = Limit(3.0 * a * b);
+            break;
+        case OpCode::Id::DP4:
+            Factors(offset, a, b);
+            value = Limit(4.0 * a * b);
+            break;
+        case OpCode::Id::DPH:
+        case OpCode::Id::DPHI:
+            Factors(offset, std::max(a, 1.0), b);
+            value = Limit(4.0 * std::max(a, 1.0) * b);
+            break;
+        case OpCode::Id::FLR:
+            value = Limit(a + 1.0);
+            break;
+        case OpCode::Id::MAX:
+        case OpCode::Id::MIN:
+            value = std::max(a, b);
+            break;
+        case OpCode::Id::SGE:
+        case OpCode::Id::SGEI:
+        case OpCode::Id::SLT:
+        case OpCode::Id::SLTI:
+            value = 1.0;
+            break;
+        case OpCode::Id::MOV:
+            value = a;
+            break;
+        case OpCode::Id::EX2:
+            value = a < 120.0 ? Limit(2.0 * std::exp2(a)) : Unbounded;
+            break;
+        case OpCode::Id::MOVA:
+        case OpCode::Id::CMP:
+            return;
+        default:
+            break;
+        }
+        Write(swizzle, instr.common.dest.Value(), value, temps);
+    }
+
+    void MultiplyAdd(u32 offset, const Instruction& instr, const SwizzlePattern& swizzle,
+                     Bounds& temps) {
+        const auto opcode = instr.opcode.Value().EffectiveOpCode();
+        if (opcode != OpCode::Id::MAD && opcode != OpCode::Id::MADI) {
+            return;
+        }
+        const bool inverted = opcode == OpCode::Id::MADI;
+        const u32 address = instr.mad.address_register_index;
+        const double a = Source(instr.mad.GetSrc1(inverted), 0, temps);
+        const double b = Source(instr.mad.GetSrc2(inverted), !inverted * address, temps);
+        const double c = Source(instr.mad.GetSrc3(inverted), inverted * address, temps);
+        Factors(offset, a, b);
+        Write(swizzle, instr.mad.dest.Value(), Limit(Limit(a * b) + c), temps);
+    }
+
+    /// Where the generator goes on compiling after the instruction
+    u32 NextInCode(u32 offset) const {
+        const Instruction instr = {program_code[offset]};
+        const auto type = instr.opcode.Value().GetInfo().type;
+        if (type == OpCode::Type::Arithmetic || type == OpCode::Type::MultiplyAdd) {
+            return offset + 1;
+        }
+        const auto& flow = instr.flow_control;
+        switch (instr.opcode.Value()) {
+        case OpCode::Id::END:
+            return PROGRAM_END;
+        case OpCode::Id::CALL:
+            return GetSubroutine(flow.dest_offset, flow.dest_offset + flow.num_instructions)
+                               .exit_method == ExitMethod::AlwaysEnd
+                       ? PROGRAM_END
+                       : offset + 1;
+        case OpCode::Id::IFC:
+        case OpCode::Id::IFU: {
+            if (flow.num_instructions == 0) {
+                return flow.dest_offset;
+            }
+            const bool if_ends =
+                GetSubroutine(offset + 1, flow.dest_offset).exit_method == ExitMethod::AlwaysEnd;
+            const bool else_ends =
+                GetSubroutine(flow.dest_offset, flow.dest_offset + flow.num_instructions)
+                    .exit_method == ExitMethod::AlwaysEnd;
+            return if_ends && else_ends ? PROGRAM_END : flow.dest_offset + flow.num_instructions;
+        }
+        case OpCode::Id::LOOP:
+            return GetSubroutine(offset + 1, flow.dest_offset + 1).exit_method ==
+                           ExitMethod::AlwaysEnd
+                       ? PROGRAM_END
+                       : flow.dest_offset + 1;
+        default:
+            return offset + 1;
+        }
+    }
+
+    /// Runs one instruction; false when nothing runs after it
+    bool Step(u32 offset, Bounds& temps, Labels* labels) {
+        const Instruction instr = {program_code[offset]};
+        const auto type = instr.opcode.Value().GetInfo().type;
+        if (type == OpCode::Type::Arithmetic) {
+            Arithmetic(offset, instr, {swizzle_data[instr.common.operand_desc_id]}, temps);
+            return true;
+        }
+        if (type == OpCode::Type::MultiplyAdd) {
+            MultiplyAdd(offset, instr, {swizzle_data[instr.mad.operand_desc_id]}, temps);
+            return true;
+        }
+        const auto& flow = instr.flow_control;
+        switch (instr.opcode.Value()) {
+        case OpCode::Id::END:
+            return false;
+        case OpCode::Id::JMPC:
+        case OpCode::Id::JMPU: {
+            if (!labels) {
+                failed = true;
+                return false;
+            }
+            const auto taken = instr.opcode.Value() == OpCode::Id::JMPU
+                                   ? UniformBool(flow.bool_uniform_id, flow.num_instructions & 1)
+                                   : std::nullopt;
+            if (taken.value_or(true)) {
+                labels->Reach(flow.dest_offset, temps);
+            }
+            return !taken.value_or(false);
+        }
+        case OpCode::Id::CALL:
+        case OpCode::Id::CALLC:
+        case OpCode::Id::CALLU: {
+            std::optional<bool> taken = true;
+            if (instr.opcode.Value() == OpCode::Id::CALLC) {
+                taken = std::nullopt;
+            } else if (instr.opcode.Value() == OpCode::Id::CALLU) {
+                taken = UniformBool(flow.bool_uniform_id, false);
+            }
+            if (!taken.value_or(true)) {
+                return true;
+            }
+            const auto returned = Call(
+                GetSubroutine(flow.dest_offset, flow.dest_offset + flow.num_instructions), temps);
+            if (taken.value_or(false)) {
+                if (!returned) {
+                    return false;
+                }
+                temps = *returned;
+            } else if (returned) {
+                std::optional<Bounds> joined = temps;
+                Join(joined, *returned);
+                temps = *joined;
+            }
+            return true;
+        }
+        case OpCode::Id::IFC:
+        case OpCode::Id::IFU: {
+            const auto condition = instr.opcode.Value() == OpCode::Id::IFU
+                                       ? UniformBool(flow.bool_uniform_id, false)
+                                       : std::nullopt;
+            std::optional<Bounds> after;
+            if (condition.value_or(true)) {
+                if (const auto returned = Call(GetSubroutine(offset + 1, flow.dest_offset), temps)) {
+                    Join(after, *returned);
+                }
+            }
+            if (!condition.value_or(false)) {
+                if (flow.num_instructions == 0) {
+                    Join(after, temps);
+                } else if (const auto returned = Call(
+                               GetSubroutine(flow.dest_offset,
+                                             flow.dest_offset + flow.num_instructions),
+                               temps)) {
+                    Join(after, *returned);
+                }
+            }
+            if (!after) {
+                return false;
+            }
+            temps = *after;
+            return true;
+        }
+        case OpCode::Id::LOOP: {
+            const auto& body = GetSubroutine(offset + 1, flow.dest_offset + 1);
+            std::optional<Bounds> after;
+            Bounds entry = temps;
+            for (u32 i = 0; i < LoopIterations && !failed; ++i) {
+                const auto returned = Call(body, entry);
+                if (!returned) {
+                    break;
+                }
+                Join(after, *returned);
+                if (*returned == entry) {
+                    break;
+                }
+                entry = *returned;
+            }
+            if (!after) {
+                return false;
+            }
+            temps = *after;
+            return true;
+        }
+        case OpCode::Id::NOP:
+        case OpCode::Id::EMIT:
+        case OpCode::Id::SETEMIT:
+            return true;
+        default:
+            failed = true;
+            return false;
+        }
+    }
+
+    /// Runs what the generator compiles for [begin, end); PROGRAM_END when nothing runs after it
+    u32 Range(u32 begin, u32 end, Bounds& temps, Labels* labels) {
+        u32 offset = begin;
+        while (offset < (begin > end ? PROGRAM_END : end)) {
+            if (failed || ++steps > StepLimit) {
+                failed = true;
+                return PROGRAM_END;
+            }
+            if (!Step(offset, temps, labels)) {
+                return PROGRAM_END;
+            }
+            const u32 next = NextInCode(offset);
+            if (next == PROGRAM_END) {
+                // Off the end of the code, the generated function would fall through
+                failed |= offset + 1 == PROGRAM_END;
+                return PROGRAM_END;
+            }
+            offset = next;
+        }
+        return offset;
+    }
+
+    /// The switch cases the generator makes of a subroutine with jumps
+    Blocks SplitBlocks(const Subroutine& subroutine) const {
+        std::set<u32> labels = subroutine.labels;
+        labels.insert(subroutine.begin);
+        Blocks blocks;
+        for (const u32 label : labels) {
+            const auto next_it = labels.lower_bound(label + 1);
+            const u32 next_label = next_it == labels.end() ? subroutine.end : *next_it;
+            u32 compile_end = label;
+            while (compile_end < (label > next_label ? PROGRAM_END : next_label)) {
+                compile_end = NextInCode(compile_end);
+            }
+            Block block{next_label, std::nullopt};
+            if (compile_end > next_label && compile_end != PROGRAM_END) {
+                block.next = compile_end;
+                labels.emplace(compile_end);
+            }
+            blocks.emplace(label, block);
+        }
+        for (auto it = blocks.begin(); it != blocks.end(); ++it) {
+            if (!it->second.next && std::next(it) != blocks.end()) {
+                it->second.next = std::next(it)->first;
+            }
+        }
+        return blocks;
+    }
+
+    /// The bounds where the subroutine returns, or none when it never does
+    std::optional<Bounds> Call(const Subroutine& subroutine, const Bounds& entry) {
+        if (subroutine.labels.empty()) {
+            Bounds temps = entry;
+            if (Range(subroutine.begin, subroutine.end, temps, nullptr) == PROGRAM_END) {
+                return std::nullopt;
+            }
+            return temps;
+        }
+        auto [blocks_it, inserted] =
+            split.try_emplace(std::make_pair(subroutine.begin, subroutine.end));
+        if (inserted) {
+            blocks_it->second = SplitBlocks(subroutine);
+        }
+        Labels labels{blocks_it->second};
+        labels.Reach(subroutine.begin, entry);
+        while (!labels.pending.empty() && !failed) {
+            const u32 label = *labels.pending.begin();
+            labels.pending.erase(labels.pending.begin());
+            const Block& block = labels.blocks.at(label);
+            Bounds temps = labels.at.at(label);
+            if (Range(label, block.end, temps, &labels) == PROGRAM_END) {
+                continue;
+            }
+            if (block.next) {
+                labels.Reach(*block.next, temps);
+            } else {
+                Join(labels.returned, temps);
+            }
+        }
+        return labels.returned;
+    }
+
+    const std::set<Subroutine>& subroutines;
+    const ProgramCode& program_code;
+    const SwizzleData& swizzle_data;
+    const u32 folded_bools;
+
+    std::vector<double> largest;
+    std::map<std::pair<u32, u32>, Blocks> split;
+    std::bitset<96> uniforms_read;
+    u16 inputs_read = 0;
+    u64 steps = 0;
+    bool failed = false;
+};
+
 class ShaderWriter {
 public:
     // Forwards all arguments directly to libfmt.
@@ -268,12 +745,15 @@ public:
     GLSLGenerator(const std::set<Subroutine>& subroutines, const ProgramCode& program_code,
                   const SwizzleData& swizzle_data, u32 main_offset,
                   const RegGetter& inputreg_getter, const RegGetter& outputreg_getter,
-                  bool sanitize_mul, u32 folded_bools)
+                  bool sanitize_mul, u32 folded_bools, bool bounded_inputs)
         : subroutines(subroutines), program_code(program_code), swizzle_data(swizzle_data),
           main_offset(main_offset), inputreg_getter(inputreg_getter),
           outputreg_getter(outputreg_getter), sanitize_mul(sanitize_mul),
           folded_bools(folded_bools) {
 
+        if (sanitize_mul && bounded_inputs) {
+            bounds.emplace(subroutines, program_code, swizzle_data, main_offset, folded_bools);
+        }
         Generate();
     }
 
@@ -357,6 +837,12 @@ private:
             UNREACHABLE();
             return "";
         }
+    }
+
+    /// The sanitized product of two operands, left plain where its factors are finite
+    std::string Product(u32 offset, std::string_view src1, std::string_view src2) const {
+        const bool plain = bounds && bounds->IsPlain(offset);
+        return fmt::format("{}({}, {})", plain ? "plain_mul" : "sanitize_mul", src1, src2);
     }
 
     /// Generates code representing a bool uniform
@@ -466,8 +952,7 @@ private:
 
             case OpCode::Id::MUL: {
                 if (sanitize_mul) {
-                    SetDest(swizzle, dest_reg, fmt::format("sanitize_mul({}, {})", src1, src2), 4,
-                            4);
+                    SetDest(swizzle, dest_reg, Product(offset, src1, src2), 4, 4);
                 } else {
                     SetDest(swizzle, dest_reg, fmt::format("{} * {}", src1, src2), 4, 4);
                 }
@@ -507,7 +992,7 @@ private:
                 std::string dot;
                 if (opcode == OpCode::Id::DP3) {
                     if (sanitize_mul) {
-                        dot = fmt::format("dot(vec3(sanitize_mul({}, {})), vec3(1.0))", src1, src2);
+                        dot = fmt::format("dot(vec3({}), vec3(1.0))", Product(offset, src1, src2));
                     } else {
                         dot = fmt::format("dot(vec3({}), vec3({}))", src1, src2);
                     }
@@ -518,7 +1003,7 @@ private:
                                 ? fmt::format("vec4({}.xyz, 1.0)", src1)
                                 : std::move(src1);
 
-                        dot = fmt::format("dot(sanitize_mul({}, {}), vec4(1.0))", src1_, src2);
+                        dot = fmt::format("dot({}, vec4(1.0))", Product(offset, src1_, src2));
                     } else {
                         dot = fmt::format("dot({}, {})", src1, src2);
                     }
@@ -651,7 +1136,7 @@ private:
 
                 if (sanitize_mul) {
                     SetDest(swizzle, dest_reg,
-                            fmt::format("sanitize_mul({}, {}) + {}", src1, src2, src3), 4, 4);
+                            fmt::format("{} + {}", Product(offset, src1, src2), src3), 4, 4);
                 } else {
                     SetDest(swizzle, dest_reg, fmt::format("{} * {} + {}", src1, src2, src3), 4, 4);
                 }
@@ -839,6 +1324,15 @@ private:
             --shader.scope;
             shader.AddLine("}}\n");
         }
+        if (bounds && bounds->Any()) {
+            // Rounded on its own, as in sanitize_mul
+            shader.AddLine("vec4 plain_mul(vec4 lhs, vec4 rhs) {{");
+            ++shader.scope;
+            shader.AddLine("precise vec4 product = lhs * rhs;");
+            shader.AddLine("return product;");
+            --shader.scope;
+            shader.AddLine("}}\n");
+        }
 
         shader.AddLine("vec4 get_offset_register(int base_index, int offset) {{");
         ++shader.scope;
@@ -931,6 +1425,7 @@ private:
     const RegGetter& outputreg_getter;
     const bool sanitize_mul;
     const u32 folded_bools;
+    std::optional<MultiplyBounds> bounds;
 
     ShaderWriter shader;
 };
@@ -938,16 +1433,33 @@ private:
 std::string DecompileProgram(const ProgramCode& program_code, const SwizzleData& swizzle_data,
                              u32 main_offset, const RegGetter& inputreg_getter,
                              const RegGetter& outputreg_getter, bool sanitize_mul,
-                             u32 folded_bools) {
+                             u32 folded_bools, bool bounded_inputs) {
 
     try {
         auto subroutines = ControlFlowAnalyzer(program_code, main_offset).MoveSubroutines();
         GLSLGenerator generator(subroutines, program_code, swizzle_data, main_offset,
-                                inputreg_getter, outputreg_getter, sanitize_mul, folded_bools);
+                                inputreg_getter, outputreg_getter, sanitize_mul, folded_bools,
+                                bounded_inputs);
         return generator.MoveShaderCode();
     } catch (const DecompileFail& exception) {
         LOG_INFO(HW_GPU, "Shader decompilation failed: {}", exception.what());
         return "";
+    }
+}
+
+std::optional<BoundedReads> GetBoundedReads(const ProgramCode& program_code,
+                                            const SwizzleData& swizzle_data, u32 main_offset,
+                                            u32 folded_bools) {
+    try {
+        const auto subroutines = ControlFlowAnalyzer(program_code, main_offset).MoveSubroutines();
+        const MultiplyBounds bounds(subroutines, program_code, swizzle_data, main_offset,
+                                    folded_bools);
+        if (!bounds.Any()) {
+            return std::nullopt;
+        }
+        return bounds.Reads();
+    } catch (const DecompileFail&) {
+        return std::nullopt;
     }
 }
 

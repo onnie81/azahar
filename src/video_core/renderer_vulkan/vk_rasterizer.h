@@ -12,6 +12,7 @@
 #include "video_core/renderer_vulkan/vk_render_manager.h"
 #include "video_core/renderer_vulkan/vk_stream_buffer.h"
 #include "video_core/renderer_vulkan/vk_texture_runtime.h"
+#include "video_core/shader/generator/input_bounds.h"
 
 namespace Frontend {
 class EmuWindow;
@@ -165,6 +166,7 @@ private:
     std::array<u32, 16> binding_offsets{};
     std::array<bool, 16> enable_attributes{};
     std::array<vk::Buffer, 16> vertex_buffers;
+    Pica::Shader::Generator::InputBounds input_bounds;
     VertexArrayInfo vertex_info;
     PipelineInfo pipeline_info{};
 

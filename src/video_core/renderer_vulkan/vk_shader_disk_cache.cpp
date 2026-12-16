@@ -13,6 +13,7 @@
 #include "video_core/renderer_vulkan/vk_shader_disk_cache.h"
 #include "video_core/renderer_vulkan/vk_shader_util.h"
 #include "video_core/shader/generator/glsl_fs_shader_gen.h"
+#include "video_core/shader/generator/glsl_shader_decompiler.h"
 #include "video_core/shader/generator/glsl_shader_gen.h"
 #include "video_core/shader/generator/shader_gen.h"
 #include "video_core/shader/generator/spv_fs_shader_gen.h"
@@ -80,7 +81,9 @@ void ShaderDiskCache::Init(const std::atomic_bool& stop_loading,
 
 std::optional<std::pair<u64, ShaderDiskCache::VertexProgram>>
 ShaderDiskCache::UseProgrammableVertexShader(const Pica::RegsInternal& regs,
-                                             Pica::ShaderSetup& setup, const VertexLayout& layout) {
+                                             Pica::ShaderSetup& setup, const VertexLayout& layout,
+                                             const std::function<bool(const GLSL::BoundedReads&)>&
+                                                 inputs_bounded) {
 
     PicaVSConfig config{regs, setup};
 
@@ -98,6 +101,37 @@ ShaderDiskCache::UseProgrammableVertexShader(const Pica::RegsInternal& regs,
         dst.size = src.size;
     }
 
+    const auto [config_hash, found] = FindVertexProgram(config, setup);
+    if (!found) {
+        return {};
+    }
+    if (found->bounded_multiplies < 0) {
+        const auto reads = parent.CalcExtraConfig(config).sanitize_mul
+                               ? GLSL::GetBoundedReads(setup.GetProgramCode(),
+                                                       setup.GetSwizzleData(),
+                                                       config.state.main_offset,
+                                                       config.state.bool_uniforms)
+                               : std::nullopt;
+        found->bounded_multiplies = reads.has_value();
+        found->bounded_reads = reads.value_or(GLSL::BoundedReads{});
+    }
+    if (found->bounded_multiplies > 0 && inputs_bounded(found->bounded_reads)) {
+        if (!found->bounded) {
+            config.state.bounded_inputs = 1;
+            const auto [bounded_hash, bounded] = FindVertexProgram(config, setup);
+            found->bounded_multiplies = bounded != nullptr;
+            found->bounded_hash = bounded_hash;
+            found->bounded = bounded;
+        }
+        if (found->bounded) {
+            return std::make_pair(found->bounded_hash, *found->bounded);
+        }
+    }
+    return std::make_pair(config_hash, *found);
+}
+
+std::pair<u64, ShaderDiskCache::VertexProgram*> ShaderDiskCache::FindVertexProgram(
+    const PicaVSConfig& config, Pica::ShaderSetup& setup) {
     const auto config_hash = config.Hash();
 
     const auto [iter_config, new_config] = programmable_vertex_map.try_emplace(config_hash);
@@ -113,7 +147,7 @@ ShaderDiskCache::UseProgrammableVertexShader(const Pica::RegsInternal& regs,
         if (program.empty()) {
             LOG_ERROR(Render_Vulkan, "Failed to retrieve programmable vertex shader");
             programmable_vertex_map.erase(config_hash);
-            return {};
+            return {config_hash, nullptr};
         }
 
         const u64 spirv_id = program.Hash();
@@ -141,13 +175,13 @@ ShaderDiskCache::UseProgrammableVertexShader(const Pica::RegsInternal& regs,
         iter_config->second = {.shader = &shader, .program_id = spirv_id};
     }
 
-    const VertexProgram program{iter_config->second};
+    VertexProgram& program = iter_config->second;
     if (!program.shader) {
         LOG_ERROR(Render_Vulkan, "Failed to retrieve programmable vertex shader");
-        return {};
+        return {config_hash, nullptr};
     }
 
-    return std::make_pair(config_hash, program);
+    return {config_hash, &program};
 }
 
 std::optional<std::pair<u64, Shader* const>> ShaderDiskCache::UseFragmentShader(

@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include <functional>
 #include <mutex>
 #include <optional>
 #include <unordered_set>
@@ -16,6 +17,7 @@
 #include "video_core/rasterizer_interface.h"
 #include "video_core/renderer_vulkan/vk_graphics_pipeline.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
+#include "video_core/shader/generator/glsl_shader_decompiler.h"
 #include "video_core/shader/generator/pica_fs_config.h"
 #include "video_core/shader/generator/profile.h"
 #include "video_core/shader/generator/shader_gen.h"
@@ -31,13 +33,22 @@ public:
     struct VertexProgram {
         Shader* shader{};
         u64 program_id{};
+        // Whether bounded inputs leave multiplies of the program unsanitized, -1 until known
+        s8 bounded_multiplies = -1;
+        Pica::Shader::Generator::GLSL::BoundedReads bounded_reads{};
+        // The config with bounded inputs and its program, once a draw has used it
+        u64 bounded_hash = 0;
+        VertexProgram* bounded = nullptr;
     };
 
     void Init(const std::atomic_bool& stop_loading,
               const VideoCore::DiskResourceLoadCallback& callback);
 
+    /// @param inputs_bounded tells whether the draw's inputs and float uniforms are bounded
     std::optional<std::pair<u64, VertexProgram>> UseProgrammableVertexShader(
-        const Pica::RegsInternal& regs, Pica::ShaderSetup& setup, const VertexLayout& layout);
+        const Pica::RegsInternal& regs, Pica::ShaderSetup& setup, const VertexLayout& layout,
+        const std::function<bool(const Pica::Shader::Generator::GLSL::BoundedReads&)>&
+            inputs_bounded);
     std::optional<std::pair<u64, Shader* const>> UseFragmentShader(
         const Pica::RegsInternal& regs, const Pica::Shader::UserConfig& user);
     std::optional<std::pair<u64, Shader* const>> UseFixedGeometryShader(
@@ -57,6 +68,9 @@ private:
     using SourceFileCacheVersionHash = std::array<u8, SOURCE_FILE_HASH_LENGTH>;
 
     static SourceFileCacheVersionHash GetSourceFileCacheVersionHash();
+
+    std::pair<u64, VertexProgram*> FindVertexProgram(
+        const Pica::Shader::Generator::PicaVSConfig& config, Pica::ShaderSetup& setup);
 
     enum class CacheFileType : u32 {
         VS_CACHE = 0,
