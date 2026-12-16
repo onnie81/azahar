@@ -1,6 +1,6 @@
 # Thor performance: master, RF and thor-master-gt
 
-Mean frame time in ms, lower is faster. 0 of 61 states measured, last result pending.
+Mean frame time in ms, lower is faster. 4 of 61 states measured, last result 2026-12-16 00:51 UTC.
 
 | Build | Commit |
 |---|---|
@@ -14,11 +14,16 @@ Thor, Turnip v27.0.0-R3. Each state is loaded from a save state and run for 450 
 
 | Build | States | Median speed | Faster by 2% or more | Slower by 2% or more |
 |---|---|---|---|---|
+| RF | 4 | 0.76x | 1 | 3 |
+| thor-master-gt, GPU thread off | 4 | 1.14x | 4 | 0 |
+| thor-master-gt, one frame ahead | 4 | 3.49x | 4 | 0 |
 
 ## Against RF
 
 | Build | States | Median speed | Faster by 2% or more | Slower by 2% or more |
 |---|---|---|---|---|
+| thor-master-gt, GPU thread off | 4 | 1.51x | 3 | 1 |
+| thor-master-gt, one frame ahead | 4 | 4.53x | 4 | 0 |
 
 Crashed states: master 0, RF 0, thor-master-gt off 0, thor-master-gt one ahead 0.
 
@@ -27,19 +32,19 @@ Crashed states: master 0, RF 0, thor-master-gt off 0, thor-master-gt one ahead 0
 | Game | Frame | master | RF | gt off | gt 1 ahead | RF pictures | gt pictures |
 |---|---:|---:|---:|---:|---:|---|---|
 | Adventure Time: Finn Jake Investigations | 7200 | | | | | pending | |
-| Batman: Arkham Origins Blackgate | 5100 | | | | | pending | |
-| Ben 10: Omniverse | 6000 | | | | | pending | |
+| Batman: Arkham Origins Blackgate | 5100 | 7.95 | 28.02 | 1.96 | 1.41 | differ | differ |
+| Ben 10: Omniverse | 6000 | 4.54 | 6.17 | 3.87 | 2.07 | same | differ |
 | Ben 10: Omniverse 2 | 7200 | | | | | pending | |
-| Big Hero 6: Battle in the Bay | 5400 | | | | | pending | |
+| Big Hero 6: Battle in the Bay | 5400 | 5.53 | 7.03 | 4.96 | 1.16 | differ | differ |
 | Bravely Default | 4500 | | | | | pending | |
 | Captain America: Super Soldier | 6900 | | | | | pending | |
 | Castlevania: Lords of Shadow: Mirror of Fate | 4800 | | | | | pending | |
 | Classic Games Overload: Card Puzzle Edition | 900 | | | | | pending | |
 | Disney Magical World 2 | 600 | | | | | pending | |
-| Driver: Renegade | 5100 | | | | | pending | |
+| Driver: Renegade | 5100 | 2.78 | 2.55 | 2.68 | 2.08 | differ | differ |
 | FIFA Soccer 13 | 6900 | | | | | pending | |
 | Finding Nemo: Escape to the Big Blue: Special Edition | 600 | | | | | pending | |
-| Fire Emblem Echoes: Shadows of Valentia | 7200 | | | | | pending | |
+| Fire Emblem Echoes: Shadows of Valentia | 7200 | 7.69 | 1.58 | 1.65 |  | differ | differ |
 | Fire Emblem Fates: Special Edition | 1800 | | | | | pending | |
 | Frogger 3D | 6000 | | | | | pending | |
 | Frozen: Olaf's Quest | 6600 | | | | | pending | |
