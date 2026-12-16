@@ -2,6 +2,7 @@
 // Licensed under GPLv3 or any later version
 // Refer to the LICENSE.txt file included.
 
+#include <atomic>
 #include "common/assert.h"
 #include "common/logging/log.h"
 #include "common/memory_detect.h"
@@ -1493,6 +1494,21 @@ std::string RendererVulkan::GetDriverInfo() {
     if (const auto parts = rasterizer.GetPipelineCache().GetLibraryParts()) {
         info += fmt::format(" (Lib: {} VS {} FS)", parts->first, parts->second);
     }
+    extern std::atomic<u64> g_overlay_draws, g_overlay_interpreted, g_overlay_refused,
+        g_overlay_pipelines, g_overlay_built;
+    static u64 last_draws = 0, last_interpreted = 0, last_refused = 0;
+    const u64 draws = g_overlay_draws.load(std::memory_order_relaxed);
+    const u64 interpreted = g_overlay_interpreted.load(std::memory_order_relaxed);
+    const u64 refused = g_overlay_refused.load(std::memory_order_relaxed);
+    const u64 pipelines = g_overlay_pipelines.load(std::memory_order_relaxed);
+    const u64 built = g_overlay_built.load(std::memory_order_relaxed);
+    const u64 window = draws - last_draws;
+    info += fmt::format(" Interp:\u00A0{}% Full:\u00A0{} Pend:\u00A0{}/{}",
+                        window ? (interpreted - last_interpreted) * 100 / window : 0,
+                        refused - last_refused, pipelines > built ? pipelines - built : 0, pipelines);
+    last_draws = draws;
+    last_interpreted = interpreted;
+    last_refused = refused;
     return info;
 }
 

@@ -4,6 +4,7 @@
 
 #include <boost/container/static_vector.hpp>
 
+#include <atomic>
 #include "common/alignment.h"
 #include "common/hash.h"
 #include "common/microprofile.h"
@@ -15,6 +16,8 @@
 #include "video_core/shader/generator/shader_gen.h"
 
 namespace Vulkan {
+std::atomic<u64> g_overlay_pipelines{0};
+std::atomic<u64> g_overlay_built{0};
 
 MICROPROFILE_DEFINE(Vulkan_Pipeline, "Vulkan", "Pipeline Building", MP_RGB(0, 192, 32));
 
@@ -168,6 +171,7 @@ Shader::Shader(const Instance& instance, vk::ShaderStageFlagBits stage, std::str
     : Shader{instance} {
     module = Compile(code, stage, instance.GetDevice());
     MarkDone();
+    g_overlay_built.fetch_add(1, std::memory_order_relaxed);
 }
 
 Shader::~Shader() {
@@ -184,7 +188,9 @@ GraphicsPipeline::GraphicsPipeline(const Instance& instance_, RenderManager& ren
                                    PipelineLibraries* libraries_)
     : instance{instance_}, renderpass_cache{renderpass_cache_}, worker{worker_},
       waited_worker{waited_worker_}, libraries{libraries_}, pipeline_layout{layout_},
-      pipeline_cache{pipeline_cache_}, info{info_}, stages{stages_} {}
+      pipeline_cache{pipeline_cache_}, info{info_}, stages{stages_} {
+    g_overlay_pipelines.fetch_add(1, std::memory_order_relaxed);
+}
 
 GraphicsPipeline::~GraphicsPipeline() = default;
 
@@ -568,6 +574,7 @@ bool GraphicsPipeline::Build(bool fail_on_compile_required) {
             return false;
         }
         MarkDone();
+        g_overlay_built.fetch_add(1, std::memory_order_relaxed);
         return true;
     }
 
@@ -620,6 +627,7 @@ bool GraphicsPipeline::Build(bool fail_on_compile_required) {
     }
 
     MarkDone();
+    g_overlay_built.fetch_add(1, std::memory_order_relaxed);
     return true;
 }
 
