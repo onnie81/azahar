@@ -93,7 +93,7 @@ Crashed states: master 0, RF 2, thor-master-gt off 0, thor-master-gt one ahead 0
 | Top Trumps: NBA All Stars | 7200 | 1.02 | 0.52 | 0.90 | 0.59 | [0.56% of pixels, 75.4 dB](thor-performance/top-trumps-nba-all-stars-7200.webp) | [5.48% of pixels, 64.8 dB](thor-performance/top-trumps-nba-all-stars-7200.webp) | [26.13% of pixels, 43.2 dB](thor-performance/top-trumps-nba-all-stars-7200.webp) |
 | Wipeout 2 | 2400 | 3.01 | 1.20 | 2.61 | 2.38 | [3.18% of pixels, 47.3 dB](thor-performance/wipeout-2-2400.webp) | [7.19% of pixels, 63.9 dB](thor-performance/wipeout-2-2400.webp) | [11.03% of pixels, 37.1 dB](thor-performance/wipeout-2-2400.webp) |
 
-Pictures: the screenshots at frames 40 and 420 against master's, from the pair of runs that differ least. The share of pixels that differ, and the PSNR over all of them, higher is closer. Each link opens master's screenshots, then for every build that differs its own and where they differ: master's in grey, the pixels that differ in red, brighter the more they differ.
+Pictures: the screenshots at frames 40 and 420 against master's, the share of pixels that differ and the PSNR over all of them, higher is closer, from the pair of runs that differ least. Each link opens master's screenshots, then for every build that differs its own and where they differ: master's in grey, the pixels that differ in red, brighter the more they differ.
 
 ## Earlier run: master and RF at 3x resolution
 
