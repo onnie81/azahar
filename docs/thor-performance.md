@@ -1,6 +1,6 @@
 # Thor performance: master, RF and thor-master-gt
 
-Mean frame time in ms, lower is faster. 13 of 61 states measured, last result 2026-12-16 01:51 UTC.
+Mean frame time in ms, lower is faster. 16 of 61 states measured, last result 2026-12-16 02:21 UTC.
 
 | Build | Commit |
 |---|---|
@@ -14,18 +14,18 @@ Thor, Turnip v27.0.0-R3. Each state is loaded from a save state and run for 450 
 
 | Build | States | Median speed | Faster by 2% or more | Slower by 2% or more |
 |---|---|---|---|---|
-| RF | 12 | 1.53x | 8 | 4 |
-| thor-master-gt, GPU thread off | 13 | 1.94x | 13 | 0 |
-| thor-master-gt, one frame ahead | 13 | 3.78x | 13 | 0 |
+| RF | 14 | 1.53x | 10 | 4 |
+| thor-master-gt, GPU thread off | 16 | 1.66x | 16 | 0 |
+| thor-master-gt, one frame ahead | 16 | 3.12x | 16 | 0 |
 
 ## Against RF
 
 | Build | States | Median speed | Faster by 2% or more | Slower by 2% or more |
 |---|---|---|---|---|
-| thor-master-gt, GPU thread off | 12 | 1.14x | 6 | 5 |
-| thor-master-gt, one frame ahead | 12 | 1.48x | 10 | 2 |
+| thor-master-gt, GPU thread off | 14 | 1.14x | 7 | 6 |
+| thor-master-gt, one frame ahead | 14 | 1.48x | 11 | 3 |
 
-Crashed states: master 0, RF 1, thor-master-gt off 0, thor-master-gt one ahead 0.
+Crashed states: master 0, RF 2, thor-master-gt off 0, thor-master-gt one ahead 0.
 
 ## By state
 
@@ -66,11 +66,11 @@ Crashed states: master 0, RF 1, thor-master-gt off 0, thor-master-gt one ahead 0
 | Mario Kart 7 | 2100 | | | | | pending | |
 | Mario Tennis Open | 5700 | 5.70 | 2.77 | 5.58 | 5.20 | differ | differ |
 | Metal Gear Solid: Snake Eater 3D | 1500 | | | | | pending | |
-| Metroid Prime: Federation Force | 4200 | 10.34 | 8.25 | 2.12 |  | differ | differ |
+| Metroid Prime: Federation Force | 4200 | 10.34 | 8.25 | 2.12 | 1.83 | differ | differ |
 | Monster 4x4 3D | 1500 | | | | | pending | |
-| Monster Hunter 3 Ultimate | 2100 | | | | | pending | |
+| Monster Hunter 3 Ultimate | 2100 | 5.65 | crash | 5.02 | 3.36 |  | differ |
 | Monster Hunter 4 Ultimate | 7200 | | | | | pending | |
-| Monster Hunter Stories | 7200 | | | | | pending | |
+| Monster Hunter Stories | 7200 | 6.33 | 1.61 | 5.86 | 4.47 | differ | differ |
 | Moshi Monsters: Katsuma Unleashed | 3600 | | | | | pending | |
 | NASCAR Unleashed | 6300 | | | | | pending | |
 | New Super Mario Bros. 2 | 7200 | | | | | pending | |
