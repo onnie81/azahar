@@ -1,6 +1,6 @@
 # Thor performance: master, RF and thor-master-gt
 
-Mean frame time in ms, lower is faster. 16 of 61 states measured, last result 2026-12-16 02:21 UTC.
+Mean frame time in ms, lower is faster. 27 of 61 states measured, last result 2026-12-16 02:51 UTC.
 
 | Build | Commit |
 |---|---|
@@ -14,16 +14,16 @@ Thor, Turnip v27.0.0-R3. Each state is loaded from a save state and run for 450 
 
 | Build | States | Median speed | Faster by 2% or more | Slower by 2% or more |
 |---|---|---|---|---|
-| RF | 14 | 1.53x | 10 | 4 |
-| thor-master-gt, GPU thread off | 16 | 1.66x | 16 | 0 |
-| thor-master-gt, one frame ahead | 16 | 3.12x | 16 | 0 |
+| RF | 25 | 1.56x | 18 | 7 |
+| thor-master-gt, GPU thread off | 27 | 1.36x | 27 | 0 |
+| thor-master-gt, one frame ahead | 27 | 2.25x | 27 | 0 |
 
 ## Against RF
 
 | Build | States | Median speed | Faster by 2% or more | Slower by 2% or more |
 |---|---|---|---|---|
-| thor-master-gt, GPU thread off | 14 | 1.14x | 7 | 6 |
-| thor-master-gt, one frame ahead | 14 | 1.48x | 11 | 3 |
+| thor-master-gt, GPU thread off | 25 | 1.17x | 13 | 11 |
+| thor-master-gt, one frame ahead | 25 | 1.61x | 20 | 5 |
 
 Crashed states: master 0, RF 2, thor-master-gt off 0, thor-master-gt one ahead 0.
 
@@ -31,13 +31,13 @@ Crashed states: master 0, RF 2, thor-master-gt off 0, thor-master-gt one ahead 0
 
 | Game | Frame | master | RF | gt off | gt 1 ahead | RF pictures | gt pictures |
 |---|---:|---:|---:|---:|---:|---|---|
-| Adventure Time: Finn Jake Investigations | 7200 | | | | | pending | |
+| Adventure Time: Finn Jake Investigations | 7200 | 4.99 | 4.69 | 2.84 | 2.43 | differ | differ |
 | Batman: Arkham Origins Blackgate | 5100 | 7.95 | 28.02 | 1.96 | 1.41 | differ | differ |
 | Ben 10: Omniverse | 6000 | 4.54 | 6.17 | 3.87 | 2.07 | same | differ |
-| Ben 10: Omniverse 2 | 7200 | | | | | pending | |
+| Ben 10: Omniverse 2 | 7200 | 3.53 | 5.15 | 3.14 | 1.50 | differ | differ |
 | Big Hero 6: Battle in the Bay | 5400 | 5.53 | 7.03 | 4.96 | 1.16 | differ | differ |
-| Bravely Default | 4500 | | | | | pending | |
-| Captain America: Super Soldier | 6900 | | | | | pending | |
+| Bravely Default | 4500 | 4.28 | 4.77 | 4.07 | 2.97 | same | differ |
+| Captain America: Super Soldier | 6900 | 6.06 | 1.23 | 5.45 |  | differ | differ |
 | Castlevania: Lords of Shadow: Mirror of Fate | 4800 | | | | | pending | |
 | Classic Games Overload: Card Puzzle Edition | 900 | | | | | pending | |
 | Disney Magical World 2 | 600 | | | | | pending | |
@@ -72,24 +72,24 @@ Crashed states: master 0, RF 2, thor-master-gt off 0, thor-master-gt one ahead 0
 | Monster Hunter 4 Ultimate | 7200 | | | | | pending | |
 | Monster Hunter Stories | 7200 | 6.33 | 1.61 | 5.86 | 4.47 | differ | differ |
 | Moshi Monsters: Katsuma Unleashed | 3600 | | | | | pending | |
-| NASCAR Unleashed | 6300 | | | | | pending | |
+| NASCAR Unleashed | 6300 | 9.13 | 7.91 | 2.38 | 1.85 | differ | differ |
 | New Super Mario Bros. 2 | 7200 | | | | | pending | |
-| Nintendogs Cats: French Bulldog New Friends | 6900 | | | | | pending | |
-| Nintendogs Cats: Golden Retriever New Friends | 1800 | | | | | pending | |
-| Nintendogs Cats: Toy Poodle New Friends | 3000 | | | | | pending | |
+| Nintendogs Cats: French Bulldog New Friends | 6900 | 10.20 | 5.11 | 7.56 | 4.99 | differ | differ |
+| Nintendogs Cats: Golden Retriever New Friends | 1800 | 9.88 | 5.07 | 7.32 | 4.64 | differ | differ |
+| Nintendogs Cats: Toy Poodle New Friends | 3000 | 9.96 | 5.29 | 7.32 | 4.66 | differ | differ |
 | Paddington: Adventures in London | 1800 | | | | | pending | |
 | Petz Countryside | 7200 | | | | | pending | |
-| Pilotwings Resort | 6300 | | | | | pending | |
+| Pilotwings Resort | 6300 | 5.83 | 3.30 | 1.39 | 1.29 | differ | differ |
 | Pinball Hall of Fame: The Williams Collection | 7200 | | | | | pending | |
 | Planes: Fire Rescue | 2700 | | | | | pending | |
-| Professor Layton and the Azran Legacy | 900 | | | | | pending | |
+| Professor Layton and the Azran Legacy | 900 | 0.84 | 0.46 | 0.66 | 0.47 | differ | differ |
 | Real Heroes: Firefighter 3D | 7200 | | | | | pending | |
 | Senran Kagura 2: Deep Crimson | 5100 | | | | | pending | |
-| Sonic All-Stars Racing Transformed | 4500 | | | | | pending | |
+| Sonic All-Stars Racing Transformed | 4500 | 10.51 | 2.28 | 9.39 | 6.49 | differ | differ |
 | SpongeBob HeroPants | 7200 | | | | | pending | |
 | Super Mario 3D Land | 6600 | | | | | pending | |
 | Tenkai Knights: Brave Battle | 3600 | | | | | pending | |
-| Tom Clancy's Ghost Recon: Shadow Wars | 5100 | | | | | pending | |
+| Tom Clancy's Ghost Recon: Shadow Wars | 5100 | 5.58 | 17.89 | 2.56 | 2.41 | differ | differ |
 | Top Trumps: NBA All Stars | 7200 | | | | | pending | |
 | Wipeout 2 | 2400 | | | | | pending | |
 
