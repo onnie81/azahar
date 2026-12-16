@@ -2,16 +2,17 @@
 // Licensed under GPLv3 or any later version
 // Refer to the LICENSE.txt file included.
 
+#include <algorithm>
 #include <chrono>
+#include <cstdio>
 #include <cstdlib>
 #include <utility>
 #ifdef _MSC_VER
 #include <intrin.h>
 #endif
-#ifdef _WIN32
-#include <windows.h>
-#else
-#include <time.h>
+#ifdef __linux__
+#include <sys/syscall.h>
+#include <unistd.h>
 #endif
 #include "common/assert.h"
 #include "video_core/gpu_queue.h"
@@ -30,20 +31,24 @@ void CpuRelax() {
 #endif
 }
 
-std::chrono::nanoseconds ThreadCpuTime() {
-#ifdef _WIN32
-    FILETIME creation, exit, kernel, user;
-    if (!GetThreadTimes(GetCurrentThread(), &creation, &exit, &kernel, &user)) {
-        return {};
+// How long a thread of this process has waited to run since it started, in nanoseconds, and how
+// many times it got to run; false where unknown.
+bool RunQueueWait([[maybe_unused]] int tid, [[maybe_unused]] s64& wait, [[maybe_unused]] s64& runs) {
+#ifdef __linux__
+    char path[64];
+    std::snprintf(path, sizeof(path), "/proc/self/task/%d/schedstat", tid);
+    FILE* file = std::fopen(path, "r");
+    if (!file) {
+        return false;
     }
-    const auto ns = [](FILETIME t) {
-        return ((static_cast<u64>(t.dwHighDateTime) << 32) | t.dwLowDateTime) * 100;
-    };
-    return std::chrono::nanoseconds{ns(kernel) + ns(user)};
+    unsigned long long run_ns = 0, wait_ns = 0, count = 0;
+    const bool read = std::fscanf(file, "%llu %llu %llu", &run_ns, &wait_ns, &count) == 3;
+    std::fclose(file);
+    wait = static_cast<s64>(wait_ns);
+    runs = static_cast<s64>(count);
+    return read;
 #else
-    timespec ts{};
-    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
-    return std::chrono::seconds{ts.tv_sec} + std::chrono::nanoseconds{ts.tv_nsec};
+    return false;
 #endif
 }
 
@@ -74,9 +79,9 @@ GpuQueue::GpuQueue(GpuMode mode_, Runner runner_)
     : mode{mode_}, runner{std::move(runner_)}, host_thread{std::this_thread::get_id()} {
     // The guest's waits on the host are mostly shorter than waking a sleeping thread takes on a
     // phone, so it spins first: with zero frames ahead, sleeping through them cost up to a third of
-    // the frame. It does not while the host is busy nearly all the time: then the scheduler keeps
-    // the host waiting for the core the guest spins on. The host spinning for work gained nothing.
-    // On virtual machines, where waking is slower still, AZAHAR_GPU_SPIN_US=2000 for both helped.
+    // the frame. Where the scheduler then keeps the host waiting for a core each time it wakes, the
+    // guest sleeps instead and tries spinning again later. The host spinning for work gained nothing. On
+    // virtual machines, where waking is slower still, AZAHAR_GPU_SPIN_US=2000 for both helped.
     if (const char* us = std::getenv("AZAHAR_GPU_SPIN_US")) {
         guest_spin = host_spin = std::chrono::microseconds{std::strtoul(us, nullptr, 10)};
     }
@@ -134,7 +139,10 @@ void GpuQueue::WaitFor(u64 seq) {
         return;
     }
     const auto start = std::chrono::steady_clock::now();
-    if (!host_saturated.load(std::memory_order_relaxed)) {
+    if (start - window_start >= std::chrono::milliseconds{50}) {
+        UpdateSpin(start);
+    }
+    if (spinning) {
         SpinFor(guest_spin, [&] { return completed.load(std::memory_order_acquire) >= seq; });
     }
     std::unique_lock lock{mutex};
@@ -189,12 +197,16 @@ void GpuQueue::RunHost(const std::function<bool()>& done, bool drain) {
     ASSERT(mode == GpuMode::Threaded);
     std::unique_lock lock{mutex};
     host_thread = std::this_thread::get_id();
+#ifdef __linux__
+    host_tid.store(static_cast<int>(syscall(SYS_gettid)), std::memory_order_relaxed);
+#endif
     using Clock = std::chrono::steady_clock;
     const auto us = [](Clock::duration d) {
         return static_cast<u64>(std::chrono::duration_cast<std::chrono::microseconds>(d).count());
     };
+    const auto now = [this] { return measure ? Clock::now() : Clock::time_point{}; };
     for (;;) {
-        const auto idle_start = Clock::now();
+        const auto idle_start = now();
         if (pending.empty() && !done()) {
             const u64 taken = completed.load(std::memory_order_relaxed);
             lock.unlock();
@@ -202,18 +214,16 @@ void GpuQueue::RunHost(const std::function<bool()>& done, bool drain) {
             lock.lock();
         }
         changed.wait(lock, [&] { return !pending.empty() || done(); });
-        const auto busy_start = Clock::now();
-        stats.host_idle_us += us(busy_start - idle_start);
+        stats.host_idle_us += us(now() - idle_start);
         if (done() && (!drain || pending.empty())) {
             return;
         }
         GpuWork work = std::move(pending.front());
         pending.pop_front();
         lock.unlock();
+        const auto busy_start = now();
         runner(work);
-        const auto busy_end = Clock::now();
-        NoteHostLoad(busy_end);
-        const auto busy = us(busy_end - busy_start);
+        const auto busy = us(now() - busy_start);
         lock.lock();
         stats.host_busy_us += busy;
         stats.kind_us[work.index()] += busy;
@@ -223,17 +233,30 @@ void GpuQueue::RunHost(const std::function<bool()>& done, bool drain) {
     }
 }
 
-void GpuQueue::NoteHostLoad(std::chrono::steady_clock::time_point now) {
-    if (now - load_since < std::chrono::milliseconds{50}) {
-        return;
+void GpuQueue::UpdateSpin(std::chrono::steady_clock::time_point now) {
+    const int tid = host_tid.load(std::memory_order_relaxed);
+    s64 wait = 0, runs = 0;
+    const bool known = tid && RunQueueWait(tid, wait, runs);
+    if (known && tid == window_tid && window_start != std::chrono::steady_clock::time_point{}) {
+        if (spinning) {
+            const auto waited = std::chrono::nanoseconds{wait - window_wait};
+            const s64 woken = std::max<s64>(runs - window_runs, 1);
+            if (waited * 100 > (now - window_start) * 2 &&
+                waited > std::chrono::microseconds{40} * woken) {
+                spinning = false;
+                windows_off = backoff;
+                backoff = std::min(backoff * 2, 64);
+            } else {
+                backoff = 4;
+            }
+        } else if (--windows_off <= 0) {
+            spinning = true;
+        }
     }
-    const auto cpu = ThreadCpuTime();
-    if (load_since != std::chrono::steady_clock::time_point{}) {
-        host_saturated.store((cpu - load_cpu) * 100 > (now - load_since) * 85,
-                             std::memory_order_relaxed);
-    }
-    load_since = now;
-    load_cpu = cpu;
+    window_start = now;
+    window_wait = wait;
+    window_runs = runs;
+    window_tid = tid;
 }
 
 GpuQueue::Stats GpuQueue::TakeStats() {
