@@ -1,6 +1,6 @@
 # Thor performance: master, RF and thor-master-gt
 
-Mean frame time in ms, lower is faster. 7 of 61 states measured, last result 2026-12-16 01:05 UTC.
+Mean frame time in ms, lower is faster. 13 of 61 states measured, last result 2026-12-16 01:51 UTC.
 
 | Build | Commit |
 |---|---|
@@ -14,18 +14,18 @@ Thor, Turnip v27.0.0-R3. Each state is loaded from a save state and run for 450 
 
 | Build | States | Median speed | Faster by 2% or more | Slower by 2% or more |
 |---|---|---|---|---|
-| RF | 7 | 0.79x | 3 | 4 |
-| thor-master-gt, GPU thread off | 7 | 1.39x | 7 | 0 |
-| thor-master-gt, one frame ahead | 7 | 4.77x | 7 | 0 |
+| RF | 12 | 1.53x | 8 | 4 |
+| thor-master-gt, GPU thread off | 13 | 1.94x | 13 | 0 |
+| thor-master-gt, one frame ahead | 13 | 3.78x | 13 | 0 |
 
 ## Against RF
 
 | Build | States | Median speed | Faster by 2% or more | Slower by 2% or more |
 |---|---|---|---|---|
-| thor-master-gt, GPU thread off | 7 | 1.42x | 4 | 3 |
-| thor-master-gt, one frame ahead | 7 | 2.98x | 7 | 0 |
+| thor-master-gt, GPU thread off | 12 | 1.14x | 6 | 5 |
+| thor-master-gt, one frame ahead | 12 | 1.48x | 10 | 2 |
 
-Crashed states: master 0, RF 0, thor-master-gt off 0, thor-master-gt one ahead 0.
+Crashed states: master 0, RF 1, thor-master-gt off 0, thor-master-gt one ahead 0.
 
 ## By state
 
@@ -55,18 +55,18 @@ Crashed states: master 0, RF 0, thor-master-gt off 0, thor-master-gt one ahead 0
 | Ice Age: Continental Drift: Arctic Games | 4200 | | | | | pending | |
 | Jaws: Ultimate Predator | 1800 | | | | | pending | |
 | Jewel Master: Cradle of Egypt 2 3D | 7200 | | | | | pending | |
-| Jewel Master: Cradle of Rome 2 | 600 | 3.04 | 1.39 |  |  | same |  |
-| Kid Icarus: Uprising | 4500 | | | | | pending | |
+| Jewel Master: Cradle of Rome 2 | 600 | 3.06 | 1.41 | 0.33 | 0.34 | same | same |
+| Kid Icarus: Uprising | 4500 | 7.27 | 1.39 | 1.38 | 1.17 | differ | differ |
 | Kung Fu Panda: Showdown of Legendary Legends | 3900 | | | | | pending | |
 | Legend of Zelda The: A Link Between Worlds | 7200 | | | | | pending | |
-| Lord of Magna: Maiden Heaven | 7200 | | | | | pending | |
-| Luigi's Mansion: Dark Moon | 600 | | | | | pending | |
+| Lord of Magna: Maiden Heaven | 7200 | 8.07 | 5.34 | 4.17 | 3.28 | same | differ |
+| Luigi's Mansion: Dark Moon | 600 | 41.70 | crash | 10.85 | 11.03 |  | differ |
 | Mahjong Cub3D | 2400 | | | | | pending | |
-| Mario Golf: World Tour | 5700 | | | | | pending | |
+| Mario Golf: World Tour | 5700 | 6.06 | 3.89 | 5.94 | 5.25 | differ | differ |
 | Mario Kart 7 | 2100 | | | | | pending | |
-| Mario Tennis Open | 5700 | | | | | pending | |
+| Mario Tennis Open | 5700 | 5.70 | 2.77 | 5.58 | 5.20 | differ | differ |
 | Metal Gear Solid: Snake Eater 3D | 1500 | | | | | pending | |
-| Metroid Prime: Federation Force | 4200 | | | | | pending | |
+| Metroid Prime: Federation Force | 4200 | 10.34 | 8.25 | 2.12 |  | differ | differ |
 | Monster 4x4 3D | 1500 | | | | | pending | |
 | Monster Hunter 3 Ultimate | 2100 | | | | | pending | |
 | Monster Hunter 4 Ultimate | 7200 | | | | | pending | |
