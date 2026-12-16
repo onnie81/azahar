@@ -1,6 +1,6 @@
 # Thor performance: master, RF and thor-master-gt
 
-Mean frame time in ms, lower is faster. 4 of 61 states measured, last result 2026-12-16 00:51 UTC.
+Mean frame time in ms, lower is faster. 7 of 61 states measured, last result 2026-12-16 01:05 UTC.
 
 | Build | Commit |
 |---|---|
@@ -14,16 +14,16 @@ Thor, Turnip v27.0.0-R3. Each state is loaded from a save state and run for 450 
 
 | Build | States | Median speed | Faster by 2% or more | Slower by 2% or more |
 |---|---|---|---|---|
-| RF | 4 | 0.76x | 1 | 3 |
-| thor-master-gt, GPU thread off | 4 | 1.14x | 4 | 0 |
-| thor-master-gt, one frame ahead | 4 | 3.49x | 4 | 0 |
+| RF | 7 | 0.79x | 3 | 4 |
+| thor-master-gt, GPU thread off | 7 | 1.39x | 7 | 0 |
+| thor-master-gt, one frame ahead | 7 | 4.77x | 7 | 0 |
 
 ## Against RF
 
 | Build | States | Median speed | Faster by 2% or more | Slower by 2% or more |
 |---|---|---|---|---|
-| thor-master-gt, GPU thread off | 4 | 1.51x | 3 | 1 |
-| thor-master-gt, one frame ahead | 4 | 4.53x | 4 | 0 |
+| thor-master-gt, GPU thread off | 7 | 1.42x | 4 | 3 |
+| thor-master-gt, one frame ahead | 7 | 2.98x | 7 | 0 |
 
 Crashed states: master 0, RF 0, thor-master-gt off 0, thor-master-gt one ahead 0.
 
@@ -44,18 +44,18 @@ Crashed states: master 0, RF 0, thor-master-gt off 0, thor-master-gt one ahead 0
 | Driver: Renegade | 5100 | 2.78 | 2.55 | 2.68 | 2.08 | differ | differ |
 | FIFA Soccer 13 | 6900 | | | | | pending | |
 | Finding Nemo: Escape to the Big Blue: Special Edition | 600 | | | | | pending | |
-| Fire Emblem Echoes: Shadows of Valentia | 7200 | 7.69 | 1.58 | 1.65 |  | differ | differ |
-| Fire Emblem Fates: Special Edition | 1800 | | | | | pending | |
+| Fire Emblem Echoes: Shadows of Valentia | 7200 | 7.64 | 1.59 | 1.65 | 1.47 | differ | differ |
+| Fire Emblem Fates: Special Edition | 1800 | 5.43 | 1.18 | 1.27 | 0.88 | differ | differ |
 | Frogger 3D | 6000 | | | | | pending | |
 | Frozen: Olaf's Quest | 6600 | | | | | pending | |
 | Heroes of Ruin | 3900 | | | | | pending | |
 | Hey Pikmin | 1500 | | | | | pending | |
-| Hot Wheels: World's Best Driver | 7200 | | | | | pending | |
+| Hot Wheels: World's Best Driver | 7200 | 4.36 | 9.79 | 3.15 | 1.94 | differ | same |
 | Hyrule Warriors Legends | 4800 | | | | | pending | |
 | Ice Age: Continental Drift: Arctic Games | 4200 | | | | | pending | |
 | Jaws: Ultimate Predator | 1800 | | | | | pending | |
 | Jewel Master: Cradle of Egypt 2 3D | 7200 | | | | | pending | |
-| Jewel Master: Cradle of Rome 2 | 600 | | | | | pending | |
+| Jewel Master: Cradle of Rome 2 | 600 | 3.04 | 1.39 |  |  | same |  |
 | Kid Icarus: Uprising | 4500 | | | | | pending | |
 | Kung Fu Panda: Showdown of Legendary Legends | 3900 | | | | | pending | |
 | Legend of Zelda The: A Link Between Worlds | 7200 | | | | | pending | |
