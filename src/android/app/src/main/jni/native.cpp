@@ -129,6 +129,18 @@ bool requested_state_ok = false;
 
 std::atomic<bool> restart_requested{false};
 
+// The settings the running GPU was made with. A change in game makes it again through a save state
+// kept in memory.
+struct GpuSettings {
+    bool thread;
+    bool async_shaders;
+    bool vertex_interpreter;
+    bool fragment_interpreter;
+    bool operator==(const GpuSettings&) const = default;
+};
+GpuSettings applied_gpu_settings{};
+std::atomic<bool> gpu_rebuild_requested{false};
+
 // Guards the lifetime of s_surface/s_secondary_surface and the (re)creation of the
 // EmuWindow_Android and renderer objects that consume them. Android may destroy or replace the
 // Surface passed to us (on rotation, or if the fragment hosting the SurfaceView is torn
@@ -193,7 +205,27 @@ static bool HandleCoreError(Core::System::ResultStatus result, const std::string
 
 static bool IsStateRequested() {
     std::scoped_lock lock{requested_state_mutex};
-    return requested_state.has_value();
+    return requested_state.has_value() || gpu_rebuild_requested;
+}
+
+static GpuSettings CurrentGpuSettings() {
+    return {Settings::values.gpu_thread.GetValue(),
+            Settings::values.async_shader_compilation.GetValue(),
+            Settings::values.async_shader_interpreter.GetValue(),
+            Settings::values.async_fragment_interpreter.GetValue()};
+}
+
+static void RebuildGpu(Core::System& system) {
+    LOG_INFO(Frontend, "Making the GPU again for the changed settings");
+    bool ok = false;
+    try {
+        ok = system.LoadStateBuffer(system.SaveStateBuffer());
+    } catch (const std::exception& e) {
+        LOG_ERROR(Frontend, "Could not make the GPU again: {}", e.what());
+    }
+    if (!ok && system.GetSaveStateStatus() == Core::System::SaveStateStatus::LOADING) {
+        restart_requested = true;
+    }
 }
 
 static void FinishStateRequest(bool ok) {
@@ -206,6 +238,17 @@ static void FinishStateRequest(bool ok) {
 }
 
 static void RunStateRequest(Core::System& system) {
+    if (gpu_rebuild_requested) {
+        if (system.Kernel().AreAsyncOperationsPending()) {
+            if (pause_emulation) {
+                system.RunLoop();
+            }
+            return;
+        }
+        gpu_rebuild_requested = false;
+        RebuildGpu(system);
+        return;
+    }
     StateRequest request;
     {
         std::scoped_lock lock{requested_state_mutex};
@@ -358,6 +401,9 @@ static Core::System::ResultStatus RunThreaded(Core::System& system) {
         EmuWindow_Android::SetGuestThread(gettid());
         bool ran = true;
         while (!stop_run && !restart_requested) {
+            if (system.GPU().Mode() != VideoCore::GpuMode::Threaded) {
+                break;
+            }
             // A save state waiting for async operations lets the guest run between tries; while
             // paused, the request runs the guest itself.
             if ((ran || pause_emulation) && IsStateRequested()) {
@@ -434,9 +480,14 @@ static Core::System::ResultStatus RunThreaded(Core::System& system) {
         lock.lock();
         handoff = nullptr;
         handoff_done.notify_all();
+        if (system.GPU().Mode() != VideoCore::GpuMode::Threaded) {
+            break;
+        }
     }
     guest.join();
-    system.GPU().RunHost([] { return true; }, true);
+    if (system.GPU().Mode() == VideoCore::GpuMode::Threaded) {
+        system.GPU().RunHost([] { return true; }, true);
+    }
     system.SetSignalsDeferred(false);
     return exit_result;
 }
@@ -507,6 +558,10 @@ static Core::System::ResultStatus RunCitra(const std::string& filepath) {
     // Forces a config reload on game boot, if the user changed settings in the UI
     Config game_config(program_id);
     system.ApplySettings();
+    {
+        std::scoped_lock lock{requested_state_mutex};
+        applied_gpu_settings = CurrentGpuSettings();
+    }
     Settings::LogSettings();
 
     bool opengl_windows = false;
@@ -587,6 +642,7 @@ static Core::System::ResultStatus RunCitra(const std::string& filepath) {
     stop_run = false;
     pause_emulation = false;
     restart_requested = false;
+    gpu_rebuild_requested = false;
     FinishStateRequest(false);
 
     LoadDiskCacheProgress(VideoCore::LoadCallbackStage::Prepare, 0, 0, "");
@@ -608,66 +664,72 @@ static Core::System::ResultStatus RunCitra(const std::string& filepath) {
         present_thread = std::jthread(PresentLoop);
     }
 
-    if (system.GPU().Mode() == VideoCore::GpuMode::Threaded) {
-        for (;;) {
+    const auto reset = [&] {
+        gpu_rebuild_requested = false;
+        system.Reset();
+        LoadDiskCacheProgress(VideoCore::LoadCallbackStage::Prepare, 0, 0, "");
+        system.GPU().ApplyPerProgramSettings(program_id);
+        system.GPU().Renderer().Rasterizer()->LoadDefaultDiskResources(stop_run,
+                                                                       &LoadDiskCacheProgress);
+        LoadDiskCacheProgress(VideoCore::LoadCallbackStage::Complete, 0, 0, "");
+    };
+
+    while (!stop_run) {
+        if (system.GPU().Mode() == VideoCore::GpuMode::Threaded) {
             const auto result = RunThreaded(system);
-            if (stop_run || !restart_requested.exchange(false)) {
+            if (restart_requested.exchange(false) && !stop_run) {
+                reset();
+            } else if (stop_run || system.GPU().Mode() == VideoCore::GpuMode::Threaded) {
                 return result;
             }
-            system.Reset();
-            LoadDiskCacheProgress(VideoCore::LoadCallbackStage::Prepare, 0, 0, "");
-            system.GPU().ApplyPerProgramSettings(program_id);
-            system.GPU().Renderer().Rasterizer()->LoadDefaultDiskResources(stop_run,
-                                                                           &LoadDiskCacheProgress);
-            LoadDiskCacheProgress(VideoCore::LoadCallbackStage::Complete, 0, 0, "");
-        }
-    }
-
-    system.RegisterCoreLoopThreadId();
-
-    // Start running emulation
-    while (!stop_run) {
-        if (restart_requested.exchange(false)) {
-            system.Reset();
-            LoadDiskCacheProgress(VideoCore::LoadCallbackStage::Prepare, 0, 0, "");
-            system.GPU().ApplyPerProgramSettings(program_id);
-            system.GPU().Renderer().Rasterizer()->LoadDefaultDiskResources(stop_run,
-                                                                           &LoadDiskCacheProgress);
-            LoadDiskCacheProgress(VideoCore::LoadCallbackStage::Complete, 0, 0, "");
             continue;
         }
-        RunStateRequest(system);
-        if (!pause_emulation) {
-            const auto result = system.RunLoop();
-            if (result == Core::System::ResultStatus::Success) {
+
+        system.RegisterCoreLoopThreadId();
+
+        // Start running emulation
+        while (!stop_run && system.GPU().Mode() != VideoCore::GpuMode::Threaded) {
+            if (restart_requested.exchange(false)) {
+                reset();
                 continue;
             }
-            if (result == Core::System::ResultStatus::ShutdownRequested) {
-                return result; // This also exits the emulation activity
+            RunStateRequest(system);
+            if (system.GPU().Mode() == VideoCore::GpuMode::Threaded) {
+                continue;
+            }
+            if (!pause_emulation) {
+                const auto result = system.RunLoop();
+                if (result == Core::System::ResultStatus::Success) {
+                    continue;
+                }
+                if (result == Core::System::ResultStatus::ShutdownRequested) {
+                    return result; // This also exits the emulation activity
+                } else {
+                    auto* handler = InputManager::NDKMotionHandler();
+                    if (handler) {
+                        handler->DisableSensors();
+                    }
+                    if (!HandleCoreError(result, system.GetStatusDetails())) {
+                        // Frontend requests us to abort, return a shutdown request.
+                        return Core::System::ResultStatus::ShutdownRequested;
+                    }
+                    handler = InputManager::NDKMotionHandler();
+                    if (handler) {
+                        handler->EnableSensors();
+                    }
+                }
             } else {
-                auto* handler = InputManager::NDKMotionHandler();
-                if (handler) {
-                    handler->DisableSensors();
+                system.DSP().SetOutputPaused(true);
+                {
+                    std::unique_lock pause_lock{paused_mutex};
+                    running_cv.wait(pause_lock, [] {
+                        return !pause_emulation || stop_run || restart_requested ||
+                               IsStateRequested();
+                    });
                 }
-                if (!HandleCoreError(result, system.GetStatusDetails())) {
-                    // Frontend requests us to abort, return a shutdown request.
-                    return Core::System::ResultStatus::ShutdownRequested;
-                }
-                handler = InputManager::NDKMotionHandler();
-                if (handler) {
-                    handler->EnableSensors();
-                }
+                system.DSP().SetOutputPaused(false);
+                window->PollEvents();
             }
-        } else {
-            system.DSP().SetOutputPaused(true);
-            {
-                std::unique_lock pause_lock{paused_mutex};
-                running_cv.wait(pause_lock, [] {
-                    return !pause_emulation || stop_run || restart_requested || IsStateRequested();
-                });
-            }
-            system.DSP().SetOutputPaused(false);
-            window->PollEvents();
         }
     }
 
@@ -1267,6 +1329,18 @@ void Java_org_citra_citra_1emu_NativeLibrary_reloadSettings([[maybe_unused]] JNI
     }
 
     system.ApplySettings();
+
+    if (system.IsPoweredOn()) {
+        std::scoped_lock lock{requested_state_mutex};
+        if (CurrentGpuSettings() != applied_gpu_settings) {
+            applied_gpu_settings = CurrentGpuSettings();
+            gpu_rebuild_requested = true;
+        }
+    }
+    if (gpu_rebuild_requested) {
+        std::scoped_lock lock{paused_mutex};
+        running_cv.notify_all();
+    }
 }
 
 jdoubleArray Java_org_citra_citra_1emu_NativeLibrary_getPerfStats(JNIEnv* env,

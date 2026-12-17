@@ -6,6 +6,7 @@
 
 #include <atomic>
 #include <deque>
+#include <optional>
 
 #include "common/archives.h"
 #include "common/microprofile.h"
@@ -60,7 +61,8 @@ struct GPU::Impl {
     PageCopies page_copies;
     u64 walk_us = 0;
     std::atomic<u64> host_presents = 0;
-    u64 frames_ahead = 1;          ///< Threaded mode: presents the guest may queue past the host's.
+    /// Threaded mode: presents the guest may queue past the host's, when the environment sets it.
+    std::optional<u64> frames_ahead_override;
     std::deque<u64> queued_presents; ///< Threaded mode: the queue numbers of those presents.
 
     explicit Impl(Core::System& system, Frontend::EmuWindow& emu_window,
