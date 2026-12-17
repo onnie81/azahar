@@ -216,11 +216,11 @@ extern const std::array<ServiceModuleInfo, 41> service_module_map;
         ar << MFIELD;                                                                              \
     }                                                                                              \
                                                                                                    \
+    /* Constructed first, as the objects of the module can refer back to this one */               \
     template <class Archive>                                                                       \
     static void load_construct(Archive& ar, T* t, const unsigned int file_version) {               \
-        std::shared_ptr<TMODULE> MFIELD;                                                           \
-        ar >> MFIELD;                                                                              \
-        ::new (t) T(MFIELD);                                                                       \
+        ::new (t) T(std::shared_ptr<TMODULE>{});                                                   \
+        ar >> t->MFIELD;                                                                           \
     }                                                                                              \
                                                                                                    \
     template <class Archive>                                                                       \
