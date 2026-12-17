@@ -3,6 +3,7 @@
 // Refer to the misc/licenses/gplv2.txt file included.
 
 #include "common/microprofile.h"
+#include "common/overlay_counters.h"
 #include "common/settings.h"
 #include "common/thread.h"
 #include "core/frontend/emu_window.h"
@@ -246,6 +247,7 @@ void PresentWindow::RecreateFrame(Frame* frame, u32 width, u32 height) {
 
 Frame* PresentWindow::GetRenderFrame() {
     MICROPROFILE_SCOPE(Vulkan_WaitPresent);
+    const auto ov_start = std::chrono::steady_clock::now();
 
     // Wait for free presentation frames
     std::unique_lock lock{free_mutex};
@@ -279,12 +281,15 @@ Frame* PresentWindow::GetRenderFrame() {
     }
 
     device.resetFences(frame->present_done);
+    OverlayCounters::frame_wait_us += OverlayCounters::Since(ov_start);
     return frame;
 }
 
 void PresentWindow::Present(Frame* frame) {
     if (!use_present_thread) {
+        const auto ov_start = std::chrono::steady_clock::now();
         scheduler.WaitWorker();
+        OverlayCounters::worker_wait_us += OverlayCounters::Since(ov_start);
         CopyToSwapchain(frame);
         free_queue.push(frame);
         return;
@@ -395,9 +400,11 @@ void PresentWindow::CopyToSwapchain(Frame* frame) {
     }
 #endif
 
+    const auto ov_acquire = std::chrono::steady_clock::now();
     while (!swapchain.AcquireNextImage()) {
         recreate_swapchain();
     }
+    OverlayCounters::acquire_us += OverlayCounters::Since(ov_acquire);
 
     const vk::Image swapchain_image = swapchain.Image();
 
@@ -509,7 +516,16 @@ void PresentWindow::CopyToSwapchain(Frame* frame) {
         UNREACHABLE();
     }
 
+    const auto ov_present = std::chrono::steady_clock::now();
     swapchain.Present();
+    const u64 ov_us = OverlayCounters::Since(ov_present);
+    OverlayCounters::present_us += ov_us;
+    if (ov_us > OverlayCounters::present_max_us.load(std::memory_order_relaxed)) {
+        OverlayCounters::present_max_us = ov_us;
+    }
+    OverlayCounters::presents++;
+    OverlayCounters::present_mode = static_cast<int>(swapchain.GetPresentMode());
+    OverlayCounters::images = swapchain.GetImageCount();
 }
 
 vk::RenderPass PresentWindow::CreateRenderpass() {

@@ -20,6 +20,7 @@
 #include "core/hle/service/plgldr/plgldr.h"
 #include "core/loader/loader.h"
 #include "video_core/debug_utils/debug_utils.h"
+#include "common/overlay_counters.h"
 #include "video_core/gpu.h"
 #include "video_core/gpu_access_audit.h"
 #include "video_core/gpu_debugger.h"
@@ -979,7 +980,9 @@ void GPU::VBlankCallback(std::uintptr_t user_data, s64 cycles_late) {
         const u64 frames_ahead =
             impl->frames_ahead_override.value_or(Settings::values.gpu_frames_ahead.GetValue());
         while (impl->queued_presents.size() > frames_ahead) {
+            const auto ov_start = std::chrono::steady_clock::now();
             impl->queue.WaitFor(impl->queued_presents.front());
+            OverlayCounters::ahead_us += OverlayCounters::Since(ov_start);
             impl->queued_presents.pop_front();
         }
     }

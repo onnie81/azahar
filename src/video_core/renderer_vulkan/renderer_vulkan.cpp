@@ -2,7 +2,9 @@
 // Licensed under GPLv3 or any later version
 // Refer to the LICENSE.txt file included.
 
+#include <atomic>
 #include "common/assert.h"
+#include "common/overlay_counters.h"
 #include "common/logging/log.h"
 #include "common/memory_detect.h"
 #include "common/microprofile.h"
@@ -1492,6 +1494,43 @@ std::string RendererVulkan::GetDriverInfo() {
         fmt::format("{} {}", instance.GetVendorName(), instance.GetDriverVersionName());
     if (const auto parts = rasterizer.GetPipelineCache().GetLibraryParts()) {
         info += fmt::format(" (Lib: {} VS {} FS)", parts->first, parts->second);
+    }
+    extern std::atomic<u64> g_overlay_draws, g_overlay_interpreted, g_overlay_refused,
+        g_overlay_pipelines, g_overlay_built;
+    static u64 last_draws = 0, last_interpreted = 0, last_refused = 0;
+    const u64 draws = g_overlay_draws.load(std::memory_order_relaxed);
+    const u64 interpreted = g_overlay_interpreted.load(std::memory_order_relaxed);
+    const u64 refused = g_overlay_refused.load(std::memory_order_relaxed);
+    const u64 pipelines = g_overlay_pipelines.load(std::memory_order_relaxed);
+    const u64 built = g_overlay_built.load(std::memory_order_relaxed);
+    const u64 window = draws - last_draws;
+    info += fmt::format(" Interp:\u00A0{}% Full:\u00A0{} Pend:\u00A0{}/{}",
+                        window ? (interpreted - last_interpreted) * 100 / window : 0,
+                        refused - last_refused, pipelines > built ? pipelines - built : 0, pipelines);
+    last_draws = draws;
+    last_interpreted = interpreted;
+    last_refused = refused;
+    {
+        using namespace OverlayCounters;
+        static constexpr const char* mode_names[] = {"IMM", "MBOX", "FIFO", "RLX"};
+        static u64 l_n, l_fw, l_ww, l_acq, l_pr, l_g, l_lim, l_ahd;
+        static auto l_time = std::chrono::steady_clock::now();
+        const u64 n = presents.load(), fw = frame_wait_us.load(), ww = worker_wait_us.load(),
+                  acq = acquire_us.load(), pr = present_us.load(), g = guest_frames.load(),
+                  lim = limit_us.load(), ahd = ahead_us.load();
+        const auto now = std::chrono::steady_clock::now();
+        const double secs = std::max(std::chrono::duration<double>(now - l_time).count(), 1e-3);
+        const auto per = [](u64 us, u64 count) { return count ? us / 1000.0 / count : 0.0; };
+        const int mode = present_mode.load();
+        info += fmt::format(
+            " | {}\u00A0{} Pr\u00A0{:.1f}/{:.1f} Acq\u00A0{:.1f} FW\u00A0{:.1f} WW\u00A0{:.1f} |"
+            " H\u00A0{:.0f} G\u00A0{:.0f} Lim\u00A0{:.1f} Ahd\u00A0{:.1f}",
+            mode >= 0 && mode < 4 ? mode_names[mode] : "?", images.load(), per(pr - l_pr, n - l_n),
+            present_max_us.exchange(0) / 1000.0, per(acq - l_acq, n - l_n), per(fw - l_fw, n - l_n),
+            per(ww - l_ww, n - l_n), (n - l_n) / secs, (g - l_g) / secs, per(lim - l_lim, g - l_g),
+            per(ahd - l_ahd, g - l_g));
+        l_n = n, l_fw = fw, l_ww = ww, l_acq = acq, l_pr = pr, l_g = g, l_lim = lim, l_ahd = ahd;
+        l_time = now;
     }
     return info;
 }
