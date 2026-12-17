@@ -124,11 +124,9 @@ enum class IntSetting(
 
     companion object {
         private val NOT_RUNTIME_EDITABLE = listOf(
-            GPU_FRAMES_AHEAD,
             EMULATED_REGION,
             INIT_CLOCK,
             GRAPHICS_API,
-            ASYNC_SHADERS,
             AUDIO_INPUT_TYPE,
             AUDIO_EMULATION
         )

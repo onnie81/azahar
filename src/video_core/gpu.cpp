@@ -234,9 +234,8 @@ GPU::GPU(Core::System& system, Frontend::EmuWindow& emu_window,
         impl->tracker.SetCopies(&impl->page_copies);
     }
     impl->pica.measure = std::getenv("AZAHAR_GPU_STATS") != nullptr;
-    impl->frames_ahead = Settings::values.gpu_frames_ahead.GetValue();
     if (const char* ahead = std::getenv("AZAHAR_GPU_FRAMES_AHEAD")) {
-        impl->frames_ahead = std::strtoul(ahead, nullptr, 10);
+        impl->frames_ahead_override = std::strtoul(ahead, nullptr, 10);
     }
 
     // Bind the rasterizer to the PICA GPU
@@ -977,7 +976,9 @@ void GPU::VBlankCallback(std::uintptr_t user_data, s64 cycles_late) {
     impl->tracker.Queued(PresentFootprint(impl->regs), present_seq);
     if (impl->queue.Mode() == GpuMode::Threaded) {
         impl->queued_presents.push_back(present_seq);
-        while (impl->queued_presents.size() > impl->frames_ahead) {
+        const u64 frames_ahead =
+            impl->frames_ahead_override.value_or(Settings::values.gpu_frames_ahead.GetValue());
+        while (impl->queued_presents.size() > frames_ahead) {
             impl->queue.WaitFor(impl->queued_presents.front());
             impl->queued_presents.pop_front();
         }

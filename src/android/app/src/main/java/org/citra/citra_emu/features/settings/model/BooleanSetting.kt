@@ -177,7 +177,6 @@ enum class BooleanSetting(
 
     companion object {
         private val NOT_RUNTIME_EDITABLE = listOf(
-            GPU_THREAD,
             PLUGIN_LOADER,
             ALLOW_PLUGIN_LOADER,
             DELAY_START_LLE_MODULES,
