@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstring>
 #include <memory>
+#include <atomic>
 #include "common/alignment.h"
 #include "common/literals.h"
 #include "common/logging/log.h"
@@ -28,6 +29,9 @@
 #include "video_core/texture/texture_decode.h"
 
 namespace Vulkan {
+std::atomic<u64> g_overlay_draws{0};
+std::atomic<u64> g_overlay_interpreted{0};
+std::atomic<u64> g_overlay_refused{0};
 
 namespace {
 
@@ -592,6 +596,7 @@ bool RasterizerVulkan::UseVertexInterpreter() {
 }
 
 void RasterizerVulkan::HandOffToInterpreter(bool accelerate) {
+    g_overlay_draws.fetch_add(1, std::memory_order_relaxed);
     // Batches the CPU processed only have a fragment shader to replace
     if (!accelerate && !interpret_fragments) {
         return;
@@ -603,7 +608,8 @@ void RasterizerVulkan::HandOffToInterpreter(bool accelerate) {
         return;
     }
     if (accelerate) {
-        UseVertexInterpreter();
+        (UseVertexInterpreter() ? g_overlay_interpreted : g_overlay_refused)
+            .fetch_add(1, std::memory_order_relaxed);
     }
 }
 

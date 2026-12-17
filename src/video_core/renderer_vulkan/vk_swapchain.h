@@ -53,6 +53,10 @@ public:
         return height;
     }
 
+    vk::PresentModeKHR GetPresentMode() const {
+        return present_mode;
+    }
+
     u32 GetImageCount() const {
         return image_count;
     }
