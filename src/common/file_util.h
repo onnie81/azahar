@@ -78,6 +78,19 @@ enum class UserPath {
 // Replaces install-specific paths with standard placeholders, and back again
 std::string SerializePath(const std::string& input, bool is_saving);
 
+/// A path under the SDMC or NAND directory of another install, as a save state made there holds it, moved under this
+/// install's directory; any other path is returned as it is
+std::string RelocateUserPath(const std::string& path);
+
+/// Serializes a path under the user directory, which a state made by another install has under its own directory
+template <class Archive>
+void SerializeUserPath(Archive& ar, std::string& path) {
+    ar & path;
+    if (Archive::is_loading::value) {
+        path = RelocateUserPath(path);
+    }
+}
+
 // A serializable path string
 struct Path : public boost::serialization::wrapper_traits<const Path> {
     std::string& str;
