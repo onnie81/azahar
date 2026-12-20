@@ -270,7 +270,7 @@ void GPU::Impl::Run(GpuWork& work) {
                     rasterizer->CompleteDownloads();
                 }
                 const Pica::StreamCopyScope streams{&item.streams};
-                pica.ProcessCmdList(item.segments, item.skip);
+                pica.ProcessCmdList(item.segments);
                 if (audit) {
                     audit->End("command list");
                 }
@@ -295,11 +295,9 @@ void GPU::Impl::Run(GpuWork& work) {
                         rasterizer->CompleteDownloads();
                         sw_blitter->TextureCopy(config);
                     }
-                } else if (item.allowed) {
-                    if (!rasterizer->AccelerateDisplayTransfer(config)) {
-                        rasterizer->CompleteDownloads();
-                        sw_blitter->DisplayTransfer(config);
-                    }
+                } else if (!rasterizer->AccelerateDisplayTransfer(config)) {
+                    rasterizer->CompleteDownloads();
+                    sw_blitter->DisplayTransfer(config);
                 }
                 if (audit) {
                     audit->End(config.is_texture_copy ? "texture copy" : "display transfer");
@@ -650,6 +648,7 @@ void GPU::SetBufferSwap(u32 screen_id, const Service::GSP::FrameBufferInfo& info
         } else {
             framebuffer.address_right2 = phys_address_right;
         }
+        right_eye_disabler->OnTopScreenSwap(*phys_address_left, phys_address_right);
     }
     if (info.active_fb == 0) {
         framebuffer.address_left1 = *phys_address_left;
@@ -669,7 +668,6 @@ void GPU::SetBufferSwap(u32 screen_id, const Service::GSP::FrameBufferInfo& info
     if (screen_id == 0) {
         MicroProfileFlip();
         impl->system.perf_stats->EndGameFrame();
-        right_eye_disabler->ReportEndFrame();
     }
 }
 
@@ -845,13 +843,9 @@ void GPU::SubmitCmdList(u32 index) {
         // read PicaCore's registers, so they get the buffer the GSP set.
         auto& pica_config = impl->pica.regs.internal.pipeline.command_buffer;
         pica_config = config;
-        if (right_eye_disabler->ShouldAllowCmdQueueTrigger(addr, size)) {
-            impl->rasterizer->CompleteDownloads();
-            impl->front_end.BeginInPlace(addr, size, walk);
-            impl->pica.ProcessCmdListInPlace(addr, size, impl->front_end);
-        } else {
-            walk.interrupt_delays.push_back(impl->pica.SkipCmdList());
-        }
+        impl->rasterizer->CompleteDownloads();
+        impl->front_end.BeginInPlace(addr, size, walk);
+        impl->pica.ProcessCmdListInPlace(addr, size, impl->front_end);
         config = pica_config;
         for (const u64 delay : walk.interrupt_delays) {
             impl->signal_interrupt(Service::GSP::InterruptId::P3D, delay);
@@ -863,16 +857,11 @@ void GPU::SubmitCmdList(u32 index) {
 
     // The front end finds the list's interrupts and the memory it uses; PicaCore draws it later
     // from the copy the front end made.
-    const bool skip = !right_eye_disabler->ShouldAllowCmdQueueTrigger(addr, size);
-    if (skip) {
-        impl->front_end.SkipList(walk);
-    } else {
-        impl->front_end.WalkList(addr, size, walk);
-    }
+    impl->front_end.WalkList(addr, size, walk);
     for (const u64 delay : walk.interrupt_delays) {
         impl->signal_interrupt(Service::GSP::InterruptId::P3D, delay);
     }
-    Work::CommandList work{std::move(walk.segments), skip, {}, {}};
+    Work::CommandList work{std::move(walk.segments), {}, {}};
     if (impl->audit) {
         work.footprint = walk.footprint;
     }
@@ -899,7 +888,9 @@ void GPU::MemoryFill(u32 index, u32 intr_index) {
         return;
     }
 
-    impl->tracker.Queued(FillFootprint(config), impl->queue.Push(Work::Fill{config}));
+    if (right_eye_disabler->ShouldAllowFill(config.GetStartAddress(), config.GetEndAddress())) {
+        impl->tracker.Queued(FillFootprint(config), impl->queue.Push(Work::Fill{config}));
+    }
 
     // Treat fill as texture transfer from VRAM
     u64 delay = DelayGenerator::CalculateDelayNanoseconds(
@@ -937,14 +928,13 @@ void GPU::MemoryTransfer() {
     }
 
     u64 delay{};
-    bool allowed = true;
     if (config.is_texture_copy) {
+        right_eye_disabler->OnTextureCopy(config.GetPhysicalInputAddress());
         delay = DelayGenerator::CalculateDelayNanoseconds(
             DelayGenerator::GetCopyMode(config.IsInputVRAM(), config.IsOutputVRAM()), true,
             config.texture_copy.size);
     } else {
-        allowed = right_eye_disabler->ShouldAllowDisplayTransfer(config.GetPhysicalInputAddress(),
-                                                                 config.input_height);
+        right_eye_disabler->OnDisplayTransfer(config);
         delay = DelayGenerator::CalculateDelayNanoseconds(
             DelayGenerator::GetCopyMode(config.IsInputVRAM(), config.IsOutputVRAM()), true,
             config.input_width * config.input_height * BytesPerPixel(config.input_format));
@@ -953,10 +943,7 @@ void GPU::MemoryTransfer() {
         GuestTextureCopy(impl->memory, impl->tracker, config)) {
         impl->guest_copies++;
     } else {
-        const u64 seq = impl->queue.Push(Work::Transfer{config, allowed});
-        if (allowed) {
-            impl->tracker.Queued(TransferFootprint(config), seq);
-        }
+        impl->tracker.Queued(TransferFootprint(config), impl->queue.Push(Work::Transfer{config}));
     }
 
     // Complete transfer.
@@ -1082,6 +1069,7 @@ void GPU::serialize(Archive& ar, const u32 file_version) {
         impl->regs = impl->pica.regs;
         impl->regs_lcd = impl->pica.regs_lcd;
         impl->front_end.Reset(impl->pica.PendingDelay());
+        right_eye_disabler->Reset();
     }
 }
 

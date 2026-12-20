@@ -4,7 +4,9 @@
 
 #pragma once
 
+#include <array>
 #include <functional>
+#include <optional>
 #include <vector>
 #include "common/common_types.h"
 #include "video_core/pica/pica_core.h"
@@ -67,9 +69,6 @@ public:
     /// Walks the command list at addr, adding what it finds to walk.
     void WalkList(PAddr addr, u32 size, ListWalk& walk);
 
-    /// Accounts for a list the GPU is told to skip, which still raises its interrupt.
-    void SkipList(ListWalk& walk);
-
     /// Takes the pending delay of the back end, as after a state load.
     void Reset(const DelayGenerator& delay);
 
@@ -81,6 +80,12 @@ public:
     }
     /// A draw, with the DrawMemoryRegs written since the last one.
     void DrawInPlace(u32 stale_regs);
+    /// A draw triggered by its register, not by an immediate mode vertex.
+    void DrawTriggeredInPlace() {
+        if (track_drawn_targets) {
+            TrackDrawnTarget();
+        }
+    }
     void JumpInPlace(u32 index, PicaCore::CommandList& list);
 
     /// Whether walks find the vertex and index arrays of draws, which work that runs at once
@@ -89,17 +94,22 @@ public:
         with_streams = on;
     }
 
-    struct RenderPropertiesGuess {
-        u32 vp_height;
-        PAddr paddr;
-        bool vp_heigh_found = false;
-        bool paddr_found = false;
-        // Whether the scanned list issues any geometry.
-        bool has_draw = false;
+    /// A render target used by recent draws (VideoCore::RightEyeDisabler).
+    struct DrawnTarget {
+        PAddr color_buffer{};
+        u32 color_buffer_size{};
+        u32 stride{};
+        s32 height{};
+        PAddr depth_buffer{};
+        u32 viewport_height{};
+        s32 viewport_y{};
+        s32 viewport_rows{};
     };
 
-    /// For the right eye disabler: what the list at addr renders, from its first commands.
-    RenderPropertiesGuess GuessRenderProperties(PAddr addr, u32 size) const;
+    /// Draws are only tracked while enabled.
+    void SetTrackDrawnTargets(bool enable);
+
+    std::optional<DrawnTarget> FindDrawnTarget(PAddr address) const;
 
 private:
     friend class CommandWalker<FrontEnd>;
@@ -136,6 +146,7 @@ private:
     void AddFramebuffers();
     void AddTextures();
     void AddVertexArrays(bool is_indexed);
+    void TrackDrawnTarget();
 
     Memory::MemorySystem& memory;
     RegsInternal& regs;
@@ -149,6 +160,9 @@ private:
     bool textures_added = false;
     bool with_streams = true;
     std::vector<u32> invalid_list;
+    bool track_drawn_targets = false;
+    std::array<DrawnTarget, 8> drawn_targets{};
+    u32 last_drawn_target = 0;
 };
 
 } // namespace Pica

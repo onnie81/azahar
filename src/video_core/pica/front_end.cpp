@@ -10,6 +10,7 @@
 #include "core/memory.h"
 #include "video_core/pica/command_walker.h"
 #include "video_core/pica/front_end.h"
+#include "video_core/pica_types.h"
 #include "video_core/rasterizer_cache/pixel_format.h"
 #include "video_core/rasterizer_cache/surface_params.h"
 #include "video_core/rasterizer_cache/utils.h"
@@ -58,83 +59,6 @@ void FrontEnd::Reset(const DelayGenerator& delay_) {
     immediate_words = 0;
 }
 
-// Scans the start of the list for the viewport height and the colour buffer it renders to, and
-// whether it draws, the way PicaCore did before the front end walked lists.
-FrontEnd::RenderPropertiesGuess FrontEnd::GuessRenderProperties(PAddr addr, u32 size) const {
-    constexpr std::size_t max_iterations = 0x100;
-
-    RenderPropertiesGuess find_info{};
-    find_info.vp_height = regs.rasterizer.viewport_size_y.Value();
-    find_info.paddr = regs.framebuffer.framebuffer.color_buffer_address.Value() * 8;
-
-    const u8* head = memory.GetPhysicalPointer(addr);
-    if (head == nullptr) {
-        return find_info;
-    }
-    PicaCore::CommandList list{};
-    list.Reset(addr, head, size);
-
-    auto process_write = [this, &find_info, &list](u32 cmd_id, u32 value) {
-        switch (cmd_id) {
-        case PICA_REG_INDEX(rasterizer.viewport_size_y):
-            find_info.vp_height = value;
-            find_info.vp_heigh_found = true;
-            break;
-        case PICA_REG_INDEX(framebuffer.framebuffer.color_buffer_address):
-            find_info.paddr = value * 8;
-            find_info.paddr_found = true;
-            break;
-        case PICA_REG_INDEX(pipeline.trigger_draw):
-        case PICA_REG_INDEX(pipeline.trigger_draw_indexed):
-            find_info.has_draw = true;
-            break;
-        [[unlikely]] case PICA_REG_INDEX(pipeline.command_buffer.trigger[0]):
-        [[unlikely]] case PICA_REG_INDEX(pipeline.command_buffer.trigger[1]): {
-            const u32 index =
-                static_cast<u32>(cmd_id - PICA_REG_INDEX(pipeline.command_buffer.trigger[0]));
-            const PAddr jump = regs.pipeline.command_buffer.GetPhysicalAddress(index);
-            const u32 jump_size = regs.pipeline.command_buffer.GetSize(index);
-            const u8* jump_head = memory.GetPhysicalPointer(jump);
-            if (jump_head != nullptr) {
-                list.Reset(jump, jump_head, jump_size);
-            }
-            break;
-        }
-        default:
-            break;
-        }
-        return find_info.vp_heigh_found && find_info.paddr_found && find_info.has_draw;
-    };
-
-    std::size_t iterations = 0;
-    while (list.current_index < list.length && iterations < max_iterations) {
-        // Align read pointer to 8 bytes
-        if (list.current_index % 2 != 0) {
-            list.current_index++;
-        }
-
-        // Read the header and the value to write.
-        const u32 value = list.head[list.current_index++];
-        const CommandHeader header{list.head[list.current_index++]};
-
-        // Write to the requested PICA register.
-        if (process_write(header.cmd_id, value))
-            break;
-
-        // Write any extra paramters as well.
-        for (u32 i = 0; i < header.extra_data_length; ++i) {
-            const u32 cmd = header.cmd_id + (header.group_commands ? i + 1 : 0);
-            const u32 extra_value = list.head[list.current_index++];
-            if (process_write(cmd, extra_value))
-                break;
-        }
-
-        iterations++;
-    }
-
-    return find_info;
-}
-
 void FrontEnd::WalkList(PAddr addr, u32 size, ListWalk& walk_) {
     walk = &walk_;
     framebuffers_added = false;
@@ -148,10 +72,6 @@ void FrontEnd::WalkList(PAddr addr, u32 size, ListWalk& walk_) {
     cmd_list.Reset(addr, reinterpret_cast<const u8*>(segment.words.data()), size);
     CommandWalker<FrontEnd>::Walk(*this);
     walk = nullptr;
-}
-
-void FrontEnd::SkipList(ListWalk& walk_) {
-    walk_.interrupt_delays.push_back(delay.CalculateAndResetDelay());
 }
 
 void FrontEnd::BeginInPlace(PAddr addr, u32 size, ListWalk& walk_) {
@@ -257,6 +177,9 @@ void FrontEnd::SubmitImmediate() {
 }
 
 void FrontEnd::AddDraw(bool is_indexed) {
+    if (track_drawn_targets) {
+        TrackDrawnTarget();
+    }
     delay.AddVertices(regs.pipeline.num_vertices, regs.pipeline.triangle_topology);
     walk->draws++;
     AddFramebuffers();
@@ -264,6 +187,56 @@ void FrontEnd::AddDraw(bool is_indexed) {
     if (with_streams) {
         AddVertexArrays(is_indexed);
     }
+}
+
+void FrontEnd::TrackDrawnTarget() {
+    const auto& framebuffer = regs.framebuffer.framebuffer;
+    const PAddr color_buffer = framebuffer.GetColorBufferPhysicalAddress();
+    const PAddr depth_buffer = framebuffer.GetDepthBufferPhysicalAddress();
+    const u32 viewport_height = regs.rasterizer.viewport_size_y.Value();
+    const s32 viewport_y = regs.rasterizer.viewport_corner.y.Value();
+    const DrawnTarget& last = drawn_targets[last_drawn_target];
+    if (color_buffer == last.color_buffer && depth_buffer == last.depth_buffer &&
+        viewport_height == last.viewport_height && viewport_y == last.viewport_y) [[likely]] {
+        return;
+    }
+    const auto format = framebuffer.color_format.Value();
+    const u32 bytes_per_pixel =
+        static_cast<u32>(format) <= static_cast<u32>(FramebufferRegs::ColorFormat::RGBA4)
+            ? FramebufferRegs::BytesPerColorPixel(format)
+            : 4;
+    const u32 stride = framebuffer.GetWidth() * bytes_per_pixel;
+    last_drawn_target = (last_drawn_target + 1) % drawn_targets.size();
+    drawn_targets[last_drawn_target] = {
+        .color_buffer = color_buffer,
+        .color_buffer_size = stride * framebuffer.GetHeight(),
+        .stride = stride,
+        .height = static_cast<s32>(framebuffer.GetHeight()),
+        .depth_buffer = depth_buffer,
+        .viewport_height = viewport_height,
+        .viewport_y = viewport_y,
+        .viewport_rows = static_cast<s32>(f24::FromRaw(viewport_height).ToFloat32() * 2),
+    };
+}
+
+void FrontEnd::SetTrackDrawnTargets(bool enable) {
+    track_drawn_targets = enable;
+    if (!enable) {
+        drawn_targets = {};
+        last_drawn_target = 0;
+    }
+}
+
+std::optional<FrontEnd::DrawnTarget> FrontEnd::FindDrawnTarget(PAddr address) const {
+    for (u32 i = 0; i < drawn_targets.size(); i++) {
+        const DrawnTarget& target =
+            drawn_targets[(last_drawn_target + drawn_targets.size() - i) % drawn_targets.size()];
+        if (target.color_buffer != 0 && target.stride != 0 && address >= target.color_buffer &&
+            address < target.color_buffer + target.color_buffer_size) {
+            return target;
+        }
+    }
+    return std::nullopt;
 }
 
 // Conservative versions of the rasterizers' choice of framebuffers: a buffer they may use is

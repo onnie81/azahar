@@ -92,8 +92,8 @@ void PicaCore::BindRasterizer(VideoCore::RasterizerInterface* rasterizer) {
     this->rasterizer = rasterizer;
 }
 
-void PicaCore::ProcessCmdList(std::span<const ListSegment> segments_, bool skip) {
-    if (skip || segments_.empty()) {
+void PicaCore::ProcessCmdList(std::span<const ListSegment> segments_) {
+    if (segments_.empty()) {
         delay_generator.CalculateAndResetDelay();
         return;
     }
@@ -388,6 +388,10 @@ void PicaCore::HandleSpecialReg(u32 id, u32 value, bool& stop_requested) {
         const bool is_indexed = (id == PICA_REG_INDEX(pipeline.trigger_draw_indexed));
         if (in_place) {
             in_place->DrawInPlace(std::exchange(draw_memory_stale, 0));
+            in_place->DrawTriggeredInPlace();
+        }
+        if (skipped_draws.color_buffer != 0 && SkipRightEyeDraw()) [[unlikely]] {
+            break;
         }
         DrawArrays(is_indexed);
         break;
@@ -748,6 +752,20 @@ void PicaCore::DrawArrays(bool is_indexed) {
     if (debug_context) {
         debug_context->OnEvent(DebugContext::Event::FinishedPrimitiveBatch, nullptr);
     }
+}
+
+bool PicaCore::SkipRightEyeDraw() {
+    const auto& framebuffer = regs.internal.framebuffer.framebuffer;
+    const auto& rasterizer_regs = regs.internal.rasterizer;
+    if (framebuffer.GetColorBufferPhysicalAddress() != skipped_draws.color_buffer ||
+        rasterizer_regs.viewport_size_y.Value() != skipped_draws.viewport_height ||
+        (skipped_draws.check_viewport_y &&
+         rasterizer_regs.viewport_corner.y.Value() != skipped_draws.viewport_y)) {
+        return false;
+    }
+    delay_generator.AddVertices(regs.internal.pipeline.num_vertices,
+                                regs.internal.pipeline.triangle_topology);
+    return true;
 }
 
 void PicaCore::LoadVertices(bool is_indexed) {

@@ -147,10 +147,9 @@ public:
 
     /**
      * Processes a command list from the copies of its segments, jumps included. The front end
-     * walked the same words and raised the list's interrupts. A list the right eye disabler
-     * drops only has its interrupt delay accounted.
+     * walked the same words and raised the list's interrupts.
      */
-    void ProcessCmdList(std::span<const ListSegment> segments, bool skip);
+    void ProcessCmdList(std::span<const ListSegment> segments);
 
     /**
      * With the GPU thread off: processes the list in guest memory as it walks it, jumps included,
@@ -158,11 +157,6 @@ public:
      * reads PicaCore's registers then.
      */
     void ProcessCmdListInPlace(PAddr addr, u32 size, FrontEnd& front_end);
-
-    /// Accounts for a list the right eye disabler drops and returns its interrupt delay.
-    u64 SkipCmdList() {
-        return delay_generator.CalculateAndResetDelay();
-    }
 
     const DelayGenerator& PendingDelay() const {
         return delay_generator;
@@ -176,6 +170,18 @@ public:
     std::atomic<u64> split_vertices = 0;
     std::atomic<u64> ordered_vertices = 0;
 
+    /// Draws to a render target that are not carried out (VideoCore::RightEyeDisabler).
+    struct SkippedDraws {
+        PAddr color_buffer{};
+        u32 viewport_height{};
+        bool check_viewport_y{};
+        s32 viewport_y{};
+    };
+
+    void SetSkippedDraws(const SkippedDraws& draws) {
+        skipped_draws = draws;
+    }
+
 private:
     void InitializeRegs();
 
@@ -188,6 +194,9 @@ private:
     void DrawImmediate();
 
     void DrawArrays(bool is_indexed);
+
+    /// Whether the right eye disabler skips the draw, which still takes its time.
+    bool SkipRightEyeDraw();
 
     void LoadVertices(bool is_indexed);
 
@@ -425,6 +434,7 @@ public:
     ImmediateModeState immediate{};
 
     DelayGenerator delay_generator{};
+    SkippedDraws skipped_draws{};
 
 private:
     friend class boost::serialization::access;
