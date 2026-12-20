@@ -1065,7 +1065,34 @@ std::string SerializePath(const std::string& input, bool is_saving) {
     StringReplace(result, "%CITRA_USER_DIR%", GetUserPath(UserPath::UserDir), is_saving);
     StringReplace(result, "%CITRA_USER_SDMC%", GetUserPath(UserPath::SDMCDir), is_saving);
     StringReplace(result, "%CITRA_USER_NAND%", GetUserPath(UserPath::NANDDir), is_saving);
-    return result;
+    return is_saving ? result : RelocateUserPath(result);
+}
+
+std::string RelocateUserPath(const std::string& path) {
+    std::size_t at = std::string::npos;
+    std::size_t skip = 0;
+    const std::string* root = nullptr;
+    for (const auto which : {UserPath::SDMCDir, UserPath::NANDDir}) {
+        const std::string& dir = GetUserPath(which);
+        if (dir.empty()) {
+            continue;
+        }
+        if (path.starts_with(dir)) {
+            return path;
+        }
+        std::string_view name = dir;
+        if (name.back() == '/') {
+            name.remove_suffix(1);
+        }
+        const std::string marker = "/" + std::string(name.substr(name.find_last_of('/') + 1)) + "/";
+        const std::size_t found = path.find(marker);
+        if (found < at) {
+            at = found;
+            skip = marker.size();
+            root = &dir;
+        }
+    }
+    return root ? *root + path.substr(at + skip) : path;
 }
 
 const std::string& GetUserPath(UserPath path) {
