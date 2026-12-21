@@ -91,7 +91,7 @@ enum class BooleanSetting(
     SHADERS_FAST_PRECISION(
         SettingKeys.shaders_fast_precision(),
         CitraSettings.SECTION_RENDERER,
-        true
+        false
     ),
     DISK_SHADER_CACHE(SettingKeys.use_disk_shader_cache(), CitraSettings.SECTION_RENDERER, true),
     DUMP_TEXTURES(SettingKeys.dump_textures(), CitraSettings.SECTION_UTILITY, false),

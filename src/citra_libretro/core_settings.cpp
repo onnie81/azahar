@@ -408,7 +408,7 @@ static constexpr retro_core_option_v2_definition option_definitions[] = {
             { config::disabled, "Disabled" },
             { nullptr, nullptr }
         },
-        config::enabled
+        config::disabled
     },
     {
         config::graphics::use_disk_shader_cache,
@@ -1049,7 +1049,7 @@ static void ParseGraphicsOptions(void) {
         config::enabled;
 
     Settings::values.shaders_fast_precision =
-        LibRetro::FetchVariable(config::graphics::shaders_fast_precision, config::enabled) ==
+        LibRetro::FetchVariable(config::graphics::shaders_fast_precision, config::disabled) ==
         config::enabled;
 
     Settings::values.use_disk_shader_cache =

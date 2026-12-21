@@ -579,7 +579,7 @@ struct Values {
     Setting<u32> gpu_frames_ahead{1, Keys::gpu_frames_ahead};
     SwitchableSetting<bool> use_skip_duplicate_frames{false, Keys::use_skip_duplicate_frames};
     SwitchableSetting<bool> shaders_accurate_mul{true, Keys::shaders_accurate_mul};
-    SwitchableSetting<bool> shaders_fast_precision{true, Keys::shaders_fast_precision};
+    SwitchableSetting<bool> shaders_fast_precision{false, Keys::shaders_fast_precision};
 #ifdef ANDROID // TODO: Fuck this -OS
     SwitchableSetting<bool> use_vsync{false, Keys::use_vsync};
 #else
